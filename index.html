@@ -371,14 +371,29 @@ function App() {
   const catOf = n => cats.find(c => c.name === n) || { color: "#e2e8f0", text: "#0f172a" };
   const sel = tasks.find(t => t.id === selId) || null;
 
-  // Plan satırını canlı görev verisine bağla (durum tek kaynaktan gelir)
+  // Plan satırını canlı görev verisine bağla.
+  // Durum satırın kendisinde tutulur: aynı adım birden çok güne konduğunda
+  // her günün işareti bağımsızdır. Eski kayıtlar görevden devralır.
   const resolve = useCallback((item) => {
     const t = taskMap[item.taskId];
     if (!t) return null;
     const sub = item.subTaskId ? t.subTasks.find(s => s.id === item.subTaskId) : null;
     if (item.subTaskId && !sub) return null;
-    return { task: t, sub, status: (sub || t).status, title: sub ? sub.title : t.title };
+    return { task: t, sub, status: item.status || (sub || t).status, title: sub ? sub.title : t.title };
   }, [taskMap]);
+
+  // Eski planlardaki durumsuz satırları bir kez doldur
+  useEffect(() => {
+    let changed = false;
+    const next = Object.fromEntries(Object.entries(plan).map(([k, arr]) => [k, (arr || []).map(i => {
+      if (i.status) return i;
+      const t = taskMap[i.taskId]; if (!t) return i;
+      const s = i.subTaskId ? (t.subTasks.find(x => x.id === i.subTaskId) || {}).status : t.status;
+      if (!s) return i;
+      changed = true; return { ...i, status: s };
+    })]));
+    if (changed) setPlan(next);
+  }, []);
 
   const rowsOf = useCallback((key) =>
     (plan[key] || []).map((item, index) => ({ item, index, r: resolve(item) })).filter(x => x.r)
@@ -419,6 +434,24 @@ function App() {
      ===================================================================== */
   const patch = (id, fn) => setTasks(ts => ts.map(t => t.id === id ? fn(t) : t));
 
+  // Görev tarafındaki durum değişikliğini o görevin TÜM plan satırlarına yansıt
+  const mirrorPlan = (p, task) => Object.fromEntries(Object.entries(p).map(([k, arr]) => [k, (arr || []).map(i => {
+    if (i.taskId !== task.id) return i;
+    const s = i.subTaskId ? (task.subTasks.find(x => x.id === i.subTaskId) || {}).status : task.status;
+    return s ? { ...i, status: s } : i;
+  })]));
+
+  // Görev panelinden / listeden yapılan değişiklikler: aşağı doğru yayılır
+  const applyTask = (id, fn) => {
+    const cur = taskMap[id]; if (!cur) return;
+    const next = fn(cur);
+    setTasks(ts => ts.map(t => t.id === id ? next : t));
+    const stChanged = next.status !== cur.status ||
+      next.subTasks.some((s, k) => !cur.subTasks[k] || cur.subTasks[k].status !== s.status) ||
+      next.subTasks.length !== cur.subTasks.length;
+    if (stChanged) setPlan(p => mirrorPlan(p, next));
+  };
+
   const addTask = (data) => {
     const t = normalizeTask({ ...data, id: uid("task"), createdAt: Date.now() });
     setTasks(ts => [t, ...ts]);
@@ -432,10 +465,10 @@ function App() {
     if (selId === id) setSelId(null);
     toast("Görev silindi", () => { setTasks(snapT); setPlan(snapP); });
   };
-  const addSub = (id, title) => { if (title.trim()) patch(id, t => rollUp({ ...t, subTasks: [...t.subTasks, { id: uid("sub"), title: title.trim(), status: "Not Started" }] })); };
+  const addSub = (id, title) => { if (title.trim()) applyTask(id, t => rollUp({ ...t, subTasks: [...t.subTasks, { id: uid("sub"), title: title.trim(), status: "Not Started" }] })); };
   const delSub = (id, sid) => {
     const snapT = tasks, snapP = plan;
-    patch(id, t => rollUp({ ...t, subTasks: t.subTasks.filter(s => s.id !== sid) }));
+    applyTask(id, t => rollUp({ ...t, subTasks: t.subTasks.filter(s => s.id !== sid) }));
     setPlan(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.filter(i => i.subTaskId !== sid)])));
     toast("Adım silindi", () => { setTasks(snapT); setPlan(snapP); });
   };
@@ -462,7 +495,9 @@ function App() {
      HAFTALIK PLAN İŞLEMLERİ
      ===================================================================== */
   const addToPlan = (key, taskId, subTaskId, time) => {
-    setPlan(p => ({ ...p, [key]: [...(p[key] || []), { id: uid("wp"), taskId, subTaskId: subTaskId || null, time: time || "", note: "" }] }));
+    const t = taskMap[taskId];
+    const st = (subTaskId && t ? (t.subTasks.find(s => s.id === subTaskId) || {}).status : t && t.status) || "Not Started";
+    setPlan(p => ({ ...p, [key]: [...(p[key] || []), { id: uid("wp"), taskId, subTaskId: subTaskId || null, time: time || "", note: "", status: st }] }));
   };
   const removeFromPlan = (key, id) => {
     const snap = plan;
@@ -472,11 +507,26 @@ function App() {
   const patchItem = (key, id, fields) =>
     setPlan(p => ({ ...p, [key]: (p[key] || []).map(i => i.id === id ? { ...i, ...fields } : i) }));
 
-  // Haftalıkta durum değişince görev/alt adım da değişir (ve tersi) — tek kaynak
+  // Haftalıkta durum değişince: önce o GÜNÜN satırı, sonra tüm günlere bakılarak
+  // görev/alt adım yukarı doğru türetilir. Tek gün işaretlemek diğer günleri etkilemez.
   const setItemStatus = (key, id, status) => {
     const it = (plan[key] || []).find(i => i.id === id); if (!it) return;
-    if (it.subTaskId) patch(it.taskId, t => setSubStatus(t, it.subTaskId, status));
-    else patch(it.taskId, t => setTaskStatus(t, status));
+    const np = { ...plan, [key]: plan[key].map(i => i.id === id ? { ...i, status } : i) };
+    setPlan(np);
+
+    const same = [];
+    Object.values(np).forEach(arr => (arr || []).forEach(i => {
+      if (i.taskId === it.taskId && (i.subTaskId || null) === (it.subTaskId || null)) same.push(i.status || "Not Started");
+    }));
+    const agg = same.every(s => s === "Done") ? "Done"
+              : same.some(s => s !== "Not Started") ? "In Progress"
+              : "Not Started";
+
+    const cur = taskMap[it.taskId]; if (!cur) return;
+    const next = it.subTaskId ? setSubStatus(cur, it.subTaskId, agg) : setTaskStatus(cur, agg);
+    setTasks(ts => ts.map(t => t.id === it.taskId ? next : t));
+    // Görev tamamen bittiyse o göreve ait diğer satırlar da kapanır
+    if (next.status === "Done") setPlan(p => mirrorPlan(p, next));
   };
 
   const clearDay = (key) => {
@@ -841,7 +891,7 @@ function App() {
                                 <input type="checkbox" className="check sm mt-0.5" checked={done}
                                   onClick={e => e.stopPropagation()}
                                   onChange={e => { e.stopPropagation(); setItemStatus(key, item.id, done ? "Not Started" : "Done"); }}
-                                  title="Tamamlandı olarak işaretle" />
+                                  title="Sadece bu günü tamamlandı olarak işaretle" />
                                 <div className="min-w-0 flex-1">
                                   {item.time && <div className="mb-1"><span className="time-pill"><Ic d={I.clock} c="w-2.5 h-2.5" /> {item.time}</span></div>}
                                   {r.sub && <div className="text-[10px] font-semibold t-faint truncate">{r.task.title}</div>}
@@ -952,7 +1002,7 @@ function App() {
                     <article key={t.id} className={"task-row" + (done ? " done" : "")} style={{ "--prio": p.c }} onClick={() => setSelId(t.id)}>
                       <input type="checkbox" className="check mt-0.5" checked={done}
                              onClick={e => e.stopPropagation()}
-                             onChange={e => { e.stopPropagation(); patch(t.id, x => setTaskStatus(x, done ? "In Progress" : "Done")); }}
+                             onChange={e => { e.stopPropagation(); applyTask(t.id, x => setTaskStatus(x, done ? "In Progress" : "Done")); }}
                              title="Görevi tamamen bitir" />
                       <div className="flex-1 min-w-0">
                         <div className="flex items-center gap-2 flex-wrap">
@@ -972,7 +1022,7 @@ function App() {
                       </div>
                       <div className="flex items-center gap-2 shrink-0" onClick={e => e.stopPropagation()}>
                         <span className="chip hidden sm:inline-flex" style={{ background: p.bg, color: p.fg }}>{t.priority}</span>
-                        <StatusPill value={t.status} onChange={v => patch(t.id, x => setTaskStatus(x, v))} size="md" />
+                        <StatusPill value={t.status} onChange={v => applyTask(t.id, x => setTaskStatus(x, v))} size="md" />
                         <button className="icon-btn danger" title="Görevi sil"
                                 onClick={() => ask("Görev silinsin mi?", `“${t.title}” ve programdaki tüm satırları kalkar.`, () => removeTask(t.id), { danger: true, yes: "Sil" })}>
                           <Ic d={I.trash} />
@@ -1066,7 +1116,7 @@ function App() {
               key={sel.id}
               task={sel} cats={cats} plan={plan}
               onClose={() => setSelId(null)}
-              onPatch={fn => patch(sel.id, fn)}
+              onPatch={fn => applyTask(sel.id, fn)}
               onAddSub={title => addSub(sel.id, title)}
               onDelSub={sid => delSub(sel.id, sid)}
               onDelete={() => ask("Görev silinsin mi?", `“${sel.title}” ve programdaki tüm satırları kalkar.`, () => removeTask(sel.id), { danger: true, yes: "Sil" })}
