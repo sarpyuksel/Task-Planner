@@ -334,7 +334,9 @@ function App() {
   const [toasts, setToasts] = useState([]);
   const [dropDay, setDropDay] = useState(null);
   const [mobileNav, setMobileNav] = useState(false);
+  const [dropAt, setDropAt] = useState(null);
   const dragRef = useRef(null);
+  const dropAtRef = useRef(null);
   const fileRef = useRef(null);
   const undoRef = useRef(null);
 
@@ -573,11 +575,35 @@ function App() {
     })
   }));
 
-  /* ---------- sürükle & bırak ---------- */
-  const onDragStart = (e, key, index) => { dragRef.current = { key, index }; e.dataTransfer.effectAllowed = "move"; };
+  /* ---------- sürükle & bırak (gün içi sıralama dâhil) ---------- */
+  const onDragStart = (e, key, index) => {
+    dragRef.current = { key, index };
+    e.dataTransfer.effectAllowed = "move";
+    try { e.dataTransfer.setData("text/plain", "wp"); } catch (err) {}
+  };
+  // Karta gelindiğinde: imleç üst yarıdaysa kartın önüne, alt yarıdaysa arkasına
+  const onCardOver = (e, key, index) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!dragRef.current) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    const pos = index + (e.clientY > r.top + r.height / 2 ? 1 : 0);
+    dropAtRef.current = { key, pos };
+    setDropDay(key);
+    setDropAt(d => (d && d.key === key && d.pos === pos) ? d : { key, pos });
+  };
+  const onColOver = (e, key) => {
+    e.preventDefault();
+    if (!dragRef.current) return;
+    const end = (plan[key] || []).length;
+    dropAtRef.current = { key, pos: end };
+    setDropDay(key);
+    setDropAt(d => (d && d.key === key && d.pos === end) ? d : { key, pos: end });
+  };
+  const endDrag = () => { dragRef.current = null; dropAtRef.current = null; setDropDay(null); setDropAt(null); };
   const onDrop = (e, key) => {
-    e.preventDefault(); setDropDay(null);
-    const src = dragRef.current; dragRef.current = null;
+    e.preventDefault();
+    const src = dragRef.current, at = dropAtRef.current;
+    endDrag();
     if (!src) return;
     setPlan(p => {
       const from = [...(p[src.key] || [])];
@@ -585,11 +611,21 @@ function App() {
       if (!moved) return p;
       const n = { ...p, [src.key]: from };
       const to = src.key === key ? from : [...(n[key] || [])];
-      to.push(moved);
+      let pos = at && at.key === key ? at.pos : to.length;
+      if (src.key === key && src.index < pos) pos--;      // çıkarılan eleman kaymayı doğurur
+      to.splice(Math.max(0, Math.min(pos, to.length)), 0, moved);
       n[key] = to;
       return n;
     });
   };
+  // Dokunmatik / klavye dostu alternatif: kartı gün içinde bir sıra taşı
+  const moveItem = (key, index, dir) => setPlan(p => {
+    const arr = [...(p[key] || [])];
+    const j = index + dir;
+    if (j < 0 || j >= arr.length) return p;
+    [arr[index], arr[j]] = [arr[j], arr[index]];
+    return { ...p, [key]: arr };
+  });
 
   /* ---------- klavye kısayolları ---------- */
   useEffect(() => {
@@ -840,8 +876,7 @@ function App() {
                   const isToday = key === todayKey;
                   return (
                     <section key={key}
-                      onDragOver={e => { e.preventDefault(); setDropDay(key); }}
-                      onDragLeave={() => setDropDay(c => c === key ? null : c)}
+                      onDragOver={e => onColOver(e, key)}
                       onDrop={e => onDrop(e, key)}
                       className={"day-col" + (isToday ? " today" : "") + (dropDay === key ? " drop" : "") + (i > 4 ? " weekend" : "")}
                       style={{ minHeight: 230, height: "auto" }}>
@@ -876,12 +911,17 @@ function App() {
                         {rows.length === 0 && (
                           <div className="text-[11px] font-bold t-faint text-center py-6 rounded-xl" style={{ border: "1px dashed var(--border)" }}>Boş</div>
                         )}
-                        {rows.map(({ item, index, r }) => {
+                        {rows.map(({ item, index, r }, ri) => {
                           const done = r.status === "Done";
                           return (
-                            <article key={item.id} draggable
+                            <React.Fragment key={item.id}>
+                            {dropAt && dropAt.key === key && dropAt.pos === index && (
+                              <div style={{ height: 3, borderRadius: 99, background: "var(--accent)", margin: "-2px 0" }} />
+                            )}
+                            <article draggable
                               onDragStart={e => onDragStart(e, key, index)}
-                              onDragEnd={() => { dragRef.current = null; setDropDay(null); }}
+                              onDragOver={e => onCardOver(e, key, index)}
+                              onDragEnd={endDrag}
                               onClick={() => setSelId(r.task.id)}
                               onContextMenu={e => { e.preventDefault(); setNoteFor({ key, item }); }}
                               className={"w-card group" + (done ? " done" : "") + (copying && copying.item.id === item.id ? " copying" : "")}
@@ -905,6 +945,10 @@ function App() {
                               <div className="flex items-center justify-between gap-1 mt-2">
                                 <StatusPill value={r.status} onChange={v => setItemStatus(key, item.id, v)} />
                                 <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                                  <button className="icon-btn" style={{ width: 24, height: 24 }} title="Yukarı taşı" disabled={ri === 0}
+                                          onClick={e => { e.stopPropagation(); moveItem(key, index, -1); }}><Ic d={I.up} c="w-3.5 h-3.5" /></button>
+                                  <button className="icon-btn" style={{ width: 24, height: 24 }} title="Aşağı taşı" disabled={ri === rows.length - 1}
+                                          onClick={e => { e.stopPropagation(); moveItem(key, index, 1); }}><Ic d={I.down} c="w-3.5 h-3.5" /></button>
                                   <button className="icon-btn" style={{ width: 24, height: 24 }} title="Not ekle / düzenle"
                                           onClick={e => { e.stopPropagation(); setNoteFor({ key, item }); }}><Ic d={I.note} c="w-3.5 h-3.5" /></button>
                                   <button className="icon-btn" style={{ width: 24, height: 24 }} title="Başka güne kopyala"
@@ -914,6 +958,10 @@ function App() {
                                 </div>
                               </div>
                             </article>
+                            {dropAt && dropAt.key === key && dropAt.pos > index && ri === rows.length - 1 && (
+                              <div style={{ height: 3, borderRadius: 99, background: "var(--accent)", margin: "-2px 0" }} />
+                            )}
+                            </React.Fragment>
                           );
                         })}
                       </div>
@@ -925,7 +973,7 @@ function App() {
               </div>
 
               <p className="text-[11px] font-semibold t-faint text-center mt-5">
-                Kısayollar: <b>←</b> / <b>→</b> hafta değiştir · <b>T</b> bu hafta · <b>N</b> yeni görev · kartı sürükleyerek günler arası taşı · sağ tık = not
+                Kısayollar: <b>←</b> / <b>→</b> hafta değiştir · <b>T</b> bu hafta · <b>N</b> yeni görev · kartı sürükleyerek gün içinde sırala veya başka güne taşı · ↑↓ butonlarıyla da sıralanır · sağ tık = not
               </p>
             </div>
           </div>
@@ -1181,11 +1229,18 @@ function TaskPanel({ task, cats, plan, onClose, onPatch, onAddSub, onDelSub, onD
   const sd = task.subTasks.filter(s => s.status === "Done").length;
   const c = cats.find(x => x.name === task.category) || { color: "#e2e8f0", text: "#0f172a" };
 
-  const slots = useMemo(() =>
+  const [showDoneSlots, setShowDoneSlots] = useState(false);
+
+  const allSlots = useMemo(() =>
     Object.keys(plan).sort().flatMap(k => (plan[k] || [])
       .filter(i => i.taskId === task.id)
-      .map(item => ({ k, item, sub: item.subTaskId ? task.subTasks.find(s => s.id === item.subTaskId) : null })))
+      .map(item => {
+        const s = item.subTaskId ? task.subTasks.find(x => x.id === item.subTaskId) : null;
+        return { k, item, sub: s, status: item.status || (s || task).status };
+      }))
   , [plan, task]);
+  const doneSlots = allSlots.filter(s => s.status === "Done").length;
+  const slots = showDoneSlots ? allSlots : allSlots.filter(s => s.status !== "Done");
 
   return (
     <>
@@ -1237,20 +1292,32 @@ function TaskPanel({ task, cats, plan, onClose, onPatch, onAddSub, onDelSub, onD
                   placeholder="Detay, not veya link…" className="textarea mb-6" />
 
         {/* program saatleri */}
-        {slots.length > 0 && (
+        {allSlots.length > 0 && (
           <section className="mb-6">
-            <div className="flex items-center justify-between mb-2">
-              <h4 className="text-[10px] font-black uppercase tracking-widest t-faint">Program saatleri ({slots.length})</h4>
+            <div className="flex items-center justify-between gap-2 mb-2">
+              <h4 className="text-[10px] font-black uppercase tracking-widest t-faint">
+                Program saatleri ({slots.length}{doneSlots > 0 && !showDoneSlots ? " · " + doneSlots + " bitti" : ""})
+              </h4>
+              {doneSlots > 0 && (
+                <button className="btn btn-sm btn-ghost" onClick={() => setShowDoneSlots(v => !v)}>
+                  {showDoneSlots ? "Bitenleri gizle" : "Bitenleri göster"}
+                </button>
+              )}
             </div>
+            {slots.length === 0 && (
+              <p className="text-[12px] font-semibold t-faint py-3 text-center rounded-xl" style={{ border: "1px dashed var(--border)" }}>
+                Bekleyen program satırı yok — hepsi tamamlanmış.
+              </p>
+            )}
             <div className="flex flex-col gap-2 max-h-72 overflow-y-auto scroll-thin pr-1">
-              {slots.map(({ k, item, sub: s }) => {
+              {slots.map(({ k, item, sub: s, status }) => {
                 const [a = "", b = ""] = (item.time || "").split(" - ");
                 const setT = (x, y) => onTime(k, item.id, x && y ? `${x} - ${y}` : (x || y || ""));
                 return (
-                  <div key={item.id} className="surface-2 rounded-xl p-2.5 border bd">
+                  <div key={item.id} className="surface-2 rounded-xl p-2.5 border bd" style={status === "Done" ? { opacity: .6 } : null}>
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <button className="text-[11.5px] font-black t-sec hover:underline truncate" onClick={() => onGoWeek(k)} title="O haftaya git">
-                        {shortDate(k)} {s ? <span className="t-faint font-bold">· 🔹 {s.title}</span> : ""}
+                        {status === "Done" ? "☑ " : ""}{shortDate(k)} {s ? <span className="t-faint font-bold">· 🔹 {s.title}</span> : ""}
                       </button>
                       <button className="icon-btn danger" style={{ width: 24, height: 24 }} title="Programdan çıkar"
                               onClick={() => onUnschedule(k, item.id)}><Ic d={I.x} c="w-3.5 h-3.5" /></button>
