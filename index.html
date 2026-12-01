@@ -151,6 +151,31 @@ const fmtDur = (mins) => {
   return (h ? h + " sa " : "") + (m ? m + " dk" : "") || "0 sa";
 };
 const loadLS = (k, fb) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch (e) { return fb; } };
+
+/* ---- PDF ölçekleme: içerik azsa yazı büyür, çoksa sığacak kadar küçülür ----
+   A4 yatay, 8mm kenar boşluğu: sütun genişliği ~147px, başlık/altlık düşünce
+   sütunlara kalan yükseklik ~595px. En dolu günü sığdıran en büyük punto seçilir. */
+const PS_AVAIL = 595, PS_COLW = 147;
+// Üst sınır: dar sütunda okunaklılığı bozmayacak en büyük punto.
+// Alt sınır: bunun altına inmek yerine taşmaya izin verilir, yoksa çıktı okunmaz olur.
+const PS_SIZES = [15, 14, 13, 12, 11.5, 11, 10.5, 10, 9.5, 9, 8.5, 8, 7.5];
+const psDayHeight = (day, f) => {
+  const cpl = Math.max(8, Math.floor((PS_COLW - 0.9 * f - 6) / (0.52 * f)));   // satır başına karakter
+  const lines = (txt, cap) => Math.min(cap || 99, Math.max(1, Math.ceil((txt || "").length / cpl)));
+  let h = 1.2 * f + 0.6 * f + 2 + 0.8 * f;                                      // gün başlığı + gövde boşluğu
+  day.forEach(c => {
+    h += lines(c.title) * 1.3 * f                                               // başlık satırları
+       + (c.time ? 1.1 * f + 4 : 0)                                             // saat rozeti
+       + (c.parent ? lines(c.parent, 2) * f : 0)                                // üst görev adı
+       + (c.note ? lines(c.note) * 1.1 * f + 5 : 0)                             // yeşil not
+       + 0.6 * f + 7;                                                           // dolgu + kenarlık + aralık
+  });
+  return h;
+};
+const psFontSize = (days) => {
+  const fit = f => Math.max(0, ...days.map(d => psDayHeight(d, f))) <= PS_AVAIL;
+  return PS_SIZES.find(fit) || PS_SIZES[PS_SIZES.length - 1];
+};
 const trLower = s => (s || "").toLocaleLowerCase("tr-TR");
 
 /* ---- Durum senkronu: tek gerçek kaynak = task.status / subTask.status ---- */
@@ -703,6 +728,11 @@ function App() {
   /* =====================================================================
      PDF / YAZDIRMA SAYFASI
      ===================================================================== */
+  const psDays = dayKeys.map(k => rowsOf(k).map(({ item, r }) => ({
+    title: (r.sub ? "" : "") + r.title, time: item.time, parent: r.sub ? r.task.title : "", note: item.note
+  })));
+  const psFont = psFontSize(psDays);
+
   const printSheet = (
     <div>
       <div className="ps-head">
@@ -721,7 +751,7 @@ function App() {
         <div className="ps-stat"><span>Planlanan süre</span><b>{fmtDur(wMinutes)}</b></div>
         <div className="ps-stat"><span>Dolu gün</span><b>{dayKeys.filter(k => rowsOf(k).length).length} / 7</b></div>
       </div>
-      <div className="ps-grid">
+      <div className="ps-grid" style={{ fontSize: psFont + "px" }}>
         {dayKeys.map((key, i) => {
           const d = parseKey(key), rows = rowsOf(key);
           return (
