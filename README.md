@@ -16,6 +16,10 @@ Uygulamayı hemen test etmek için: **[Live Demo: Task Planner](https://sarpyuks
 - **Native Drag & Drop (Sürükle-Bırak):** Görevler haftalık çizelgede gün içi veya günler arası HTML5 Drag & Drop API kullanılarak pürüzsüzce taşınabilir.
 - **Side Peek (Detay Paneli):** Sağdan kayarak açılan görev detay paneli sayesinde ana bağlamdan kopmadan alt görevler düzenlenebilir.
 - **Modern UX ve Animasyonlar:** Ayrıştırılmış CSS mimarisi ile kart hover (kalkma) efektleri, buton basma (tactile) hissiyatı ve yumuşak geçişli modallar (fade-in) entegre edilmiştir.
+- **Gelişim sayfası:** Haftalık tamamlama oranı, planlanan ve biten satırlar, kategori başına süre, günlük etkinlik ısı haritası ve alışkanlık başarı oranları. Grafikler kütüphanesiz SVG ile çizilir; 4 hafta / 12 hafta / tümü ve kategori filtresi vardır.
+- **Kategori yönetimi:** Yeniden adlandırma, renk, kısa açıklama, birleştirme ve silerken hedef seçme; hepsi “Geri al” ile döner.
+- **Kategori önerisi:** Kendi görevlerinden öğrenen, cihazda ve çevrimdışı çalışan öneri. “Akıllı düzenle” ile toplu inceleme; onaylamadan hiçbir kategori değişmez.
+- **İsteğe bağlı Gemini desteği:** Kendi API anahtarınla daha isabetli öneri (aşağıdaki gizlilik notuna bak).
 - **Veri Kalıcılığı:** Sunucuya ihtiyaç duymadan tüm veriler tarayıcının `LocalStorage` alanında güvenle saklanır.
 
 ## 🛠️ Kullanılan Teknolojiler
@@ -24,12 +28,41 @@ Uygulamayı hemen test etmek için: **[Live Demo: Task Planner](https://sarpyuks
 - **Stil / Arayüz:** Tailwind CSS & Özel CSS3 Animasyonları
 - **Veri Yönetimi:** LocalStorage API
 - **Etkileşim:** HTML5 Drag and Drop API & React `useRef`
-- **Derleme:** Babel (Standalone)
+- **Derleme:** Babel (Standalone); `js/` altındaki dosyalar JSX içermeyen klasik betiklerdir
+- **Testler:** `node --test` ve Playwright
+
+## 🔒 Yapay zekâ ve gizlilik
+
+- Varsayılan öneri cihazında hesaplanır; hiçbir şey dışarı gönderilmez.
+- Gemini yalnızca **Ayarlar**'dan kendi anahtarını girersen kullanılır. Gönderilenler: **görev başlıkları, alt adım başlıkları, kategori adları ve kategori açıklamaları**. Görev açıklamaları, günlük notlar ve adın gönderilmez. Yazarken istek gitmez; yalnızca “Akıllı düzenle” ve “Bağlantıyı test et” istek gönderir.
+- **Ücretsiz katmanda Google, gönderilen içeriği ürünlerini geliştirmek için kullanabilir.** ([Fiyatlandırma](https://ai.google.dev/gemini-api/docs/pricing))
+- Anahtar yalnızca bu tarayıcıdaki `flow_ai` kaydında durur; JSON yedeğine girmez, `x-goog-api-key` başlığıyla gönderilir. Aynı adresteki (`sarpyuksel.github.io`) başka sayfalar da tarayıcı depolamasını okuyabilir; anahtarı yalnızca Gemini API ile sınırlaman önerilir.
+- Varsayılan model `gemini-3.5-flash-lite`; model adı Ayarlar'dan değiştirilebilir.
 
 ## 🚀 Kurulum ve Çalıştırma
 
-Proje statik dosyalardan oluştuğu için herhangi bir `npm install` veya sunucu kurulumu gerektirmez.
+Uygulama statik dosyalardan oluşur; build adımı ve sunucu yoktur. React, Babel ve Tailwind CDN'den yüklendiği için internet bağlantısı gerekir.
 
-1. Repoyu bilgisayarınıza klonlayın:
-   ```bash
-   git clone [https://github.com/sarpyuksel/Task-Planner.git](https://github.com/sarpyuksel/Task-Planner.git)
+```bash
+git clone https://github.com/sarpyuksel/Task-Planner.git
+cd Task-Planner
+node tests/serve.js      # http://127.0.0.1:8000
+```
+
+Node yoksa `index.html` dosyasını doğrudan tarayıcıda açmak da yeterlidir. Dikkat: farklı adreste açılan sayfanın verisi ayrıdır; canlı sitedeki verini görmek için oradan JSON yedeği alıp yerelde yükle.
+
+### Gemini anahtarı (isteğe bağlı)
+
+1. [Google AI Studio](https://aistudio.google.com/) üzerinden bir API anahtarı oluştur.
+2. Uygulamada **Ayarlar → Gemini ile gelişmiş öneri** bölümüne yapıştır, **Kaydet** ve **Bağlantıyı test et**.
+
+Anahtarı hiçbir zaman koda ya da commit'e koyma.
+
+### Testler
+
+```bash
+npm install
+npx playwright install chromium   # kurulmazsa Microsoft Edge kullanılır
+npm test                          # hesap, sınıflandırıcı ve Gemini istemcisi
+npm run test:e2e                  # gerçek tarayıcı testleri
+```

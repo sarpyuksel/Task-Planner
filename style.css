@@ -115,6 +115,7 @@ body {
 }
 .btn:hover   { color: var(--accent-text); border-color: var(--accent); }
 .btn:active  { transform: scale(.96); }
+.btn:disabled { opacity: .45; cursor: default; pointer-events: none; }
 .btn:focus-visible { outline: none; box-shadow: 0 0 0 4px var(--ring); }
 
 .btn-primary { background: linear-gradient(135deg, var(--accent) 0%, var(--accent-2) 100%); color: #fff; border-color: transparent; box-shadow: 0 8px 20px -8px var(--accent); }
