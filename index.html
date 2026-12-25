@@ -33,6 +33,8 @@
 <div id="print-sheet"></div>
 
 <script src="js/stats.js"></script>
+<script src="js/classify.js"></script>
+<script src="js/ai.js"></script>
 
 <script>
   // Beyaz ekran yerine hatayı ekranda göster
@@ -471,6 +473,9 @@ function App() {
   const [habitId, setHabitId] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const [toasts, setToasts] = useState([]);
+  const [katPencere, setKatPencere] = useState(null);            // { sil: ad | null }
+  const [duzenle, setDuzenle] = useState(false);
+  const [ai, setAi] = useState(aiOku);
   const [dropDay, setDropDay] = useState(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [dropAt, setDropAt] = useState(null);
@@ -568,6 +573,8 @@ function App() {
     return [...out].sort((a, b) => (a.status === "Done") - (b.status === "Done") || cmp(a, b));
   }, [tasks, filterCat, query, sortBy, showDone]);
 
+  const oneriModeli = useMemo(() => FlowClassify.egit(tasks, cats), [tasks, cats]);
+
   /* =====================================================================
      GÖREV İŞLEMLERİ
      ===================================================================== */
@@ -637,15 +644,63 @@ function App() {
     setCats(c => [...c, { name: n, ...p }]);
     return true;
   };
+  /* ---------- kategori yönetimi: her işlem yalnızca kendi etkisini geri alır ---------- */
+  const catYamala = (nm, alanlar) => setCats(cs => cs.map(c => c.name === nm ? { ...c, ...alanlar } : c));
+  const adDegistir = (eski, yeni) => {
+    setCats(cs => cs.map(c => c.name === eski ? { ...c, name: yeni } : c));
+    setTasks(ts => ts.map(t => t.category === eski ? { ...t, category: yeni } : t));
+    setFilterCat(f => f === eski ? yeni : f);
+  };
+  const catIslemleri = {
+    adlandir: (eski, girilen) => {
+      const yeni = girilen.trim();
+      if (!yeni) return false;
+      if (cats.some(c => c.name !== eski && trLower(c.name) === trLower(yeni))) { toast("Bu kategori zaten var"); return false; }
+      adDegistir(eski, yeni);
+      toast("Kategori adı değişti", () => adDegistir(yeni, eski));
+      return true;
+    },
+    boya: (nm, p) => {
+      const o = cats.find(c => c.name === nm); if (!o || o.color === p.color) return;
+      catYamala(nm, p);
+      toast("Renk değişti", () => catYamala(nm, { color: o.color, text: o.text }));
+    },
+    acikla: (nm, metin) => {
+      const o = cats.find(c => c.name === nm), desc = metin.trim(); if (!o || (o.desc || "") === desc) return;
+      catYamala(nm, { desc });
+      toast("Açıklama kaydedildi", () => catYamala(nm, { desc: o.desc || "" }));
+    },
+    // Silme ve birleştirme: görevler hedefe taşınır, kategori kaldırılır
+    tasi: (nm, hedef, tur) => {
+      const index = cats.findIndex(c => c.name === nm); if (index < 0 || !hedef || hedef === nm) return;
+      const silinen = cats[index], tasinan = new Set(tasks.filter(t => t.category === nm).map(t => t.id));
+      setCats(cs => cs.filter(c => c.name !== nm));
+      setTasks(ts => ts.map(t => t.category === nm ? { ...t, category: hedef } : t));
+      if (filterCat === nm) setFilterCat("Hepsi");
+      toast(tur === "sil" ? "Kategori silindi" : "Kategoriler birleştirildi", () => {
+        setCats(cs => cs.some(c => c.name === nm) ? cs : [...cs.slice(0, index), silinen, ...cs.slice(index)]);
+        setTasks(ts => ts.map(t => tasinan.has(t.id) ? { ...t, category: nm } : t));
+      });
+    }
+  };
   const delCat = (nm) => {
     if (cats.length <= 1) return toast("En az bir kategori kalmalı");
-    ask(`“${nm}” kategorisi silinsin mi?`, "Bu kategorideki görevler silinmez, kalan ilk kategoriye taşınır.", () => {
-      const rest = cats.filter(c => c.name !== nm);
-      setCats(rest);
-      setTasks(ts => ts.map(t => t.category === nm ? { ...t, category: rest[0].name } : t));
-      if (filterCat === nm) setFilterCat("Hepsi");
-      toast("Kategori silindi");
-    }, { danger: true, yes: "Sil" });
+    setKatPencere({ sil: nm });
+  };
+
+  // "Akıllı düzenle" onayı: tek "Geri al" ile hepsi döner
+  const onerileriUygula = (degisiklikler, yeniKategoriler) => {
+    const hedefler = new Map(degisiklikler.map(d => [d.id, d.kategori]));
+    const eklenecek = yeniKategoriler.filter(y => degisiklikler.some(d => d.kategori === y.ad) && !cats.some(c => c.name === y.ad))
+      .map((y, i) => ({ name: y.ad, desc: y.aciklama, ...PALETTE[(cats.length + i) % PALETTE.length] }));
+    const onceki = new Map(tasks.filter(t => hedefler.has(t.id)).map(t => [t.id, t.category]));
+    setCats(cs => [...cs, ...eklenecek]);
+    setTasks(ts => ts.map(t => hedefler.has(t.id) ? { ...t, category: hedefler.get(t.id) } : t));
+    setDuzenle(false);
+    toast(degisiklikler.length + " görevin kategorisi değişti", () => {
+      setTasks(ts => ts.map(t => onceki.has(t.id) ? { ...t, category: onceki.get(t.id) } : t));
+      setCats(cs => cs.filter(c => !eklenecek.some(e => e.name === c.name)));
+    });
   };
 
   /* =====================================================================
@@ -793,9 +848,10 @@ function App() {
   useEffect(() => {
     const h = (e) => {
       const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName);
-      if (e.key === "Escape") { setCopying(null); if (!planFor && !showNew && !noteFor && !confirm) setSelId(null); }
+      const pencere = planFor || showNew || noteFor || confirm || katPencere || duzenle;
+      if (e.key === "Escape") { setCopying(null); if (!pencere) setSelId(null); }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (planFor || showNew || noteFor || confirm) return;
+      if (pencere) return;
       if (view === "weekly") {
         if (e.key === "ArrowLeft")  { e.preventDefault(); setWeekStart(w => addDays(w, -7)); }
         if (e.key === "ArrowRight") { e.preventDefault(); setWeekStart(w => addDays(w, 7)); }
@@ -806,7 +862,7 @@ function App() {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [view, planFor, showNew, noteFor, confirm, sel]);
+  }, [view, planFor, showNew, noteFor, confirm, sel, katPencere, duzenle]);
 
   /* ---------- yedekleme ---------- */
   const exportData = () => {
@@ -1159,7 +1215,10 @@ function App() {
                     {tasks.filter(t => t.status !== "Done").length} aktif · {tasks.filter(t => t.status === "Done").length} tamamlandı
                   </p>
                 </div>
-                <button className="btn btn-primary py-3 px-5" onClick={() => setShowNew(true)}><Ic d={I.plus} /> Yeni görev <span className="opacity-60 font-bold">N</span></button>
+                <div className="flex flex-wrap gap-2">
+                  <button className="btn py-3" title="Listedeki görevler için kategori öner" onClick={() => { setSelId(null); setDuzenle(true); }}>Akıllı düzenle</button>
+                  <button className="btn btn-primary py-3 px-5" onClick={() => setShowNew(true)}><Ic d={I.plus} /> Yeni görev <span className="opacity-60 font-bold">N</span></button>
+                </div>
               </header>
 
               {/* arama + sırala */}
@@ -1202,6 +1261,7 @@ function App() {
                   );
                 })}
                 <CatAdder onAdd={addCat} />
+                <button className="btn btn-sm btn-ghost" onClick={() => setKatPencere({ sil: null })}>Kategorileri yönet</button>
               </div>
 
               {/* liste */}
@@ -1303,6 +1363,8 @@ function App() {
                 </div>
               </div>
 
+              <AiAyarlari ai={ai} setAi={setAi} />
+
               <div className="card p-6 mt-4">
                 <h3 className="font-extrabold t-main mb-3">Klavye kısayolları</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-[12.5px] font-semibold t-muted">
@@ -1334,7 +1396,7 @@ function App() {
           {sel && (
             <TaskPanel
               key={sel.id}
-              task={sel} cats={cats} plan={plan}
+              task={sel} cats={cats} plan={plan} oneriModeli={oneriModeli}
               onClose={() => setSelId(null)}
               onPatch={fn => applyTask(sel.id, fn)}
               onAddSub={title => addSub(sel.id, title)}
@@ -1348,7 +1410,13 @@ function App() {
         </aside>
 
         {/* ========================= MODALLER ========================= */}
-        {showNew && <NewTaskModal cats={cats} onAddCat={addCat} onClose={() => setShowNew(false)}
+        {katPencere && <KategoriModal cats={cats} tasks={tasks} baslangic={katPencere.sil} islemler={catIslemleri} onAdd={addCat}
+                                      onClose={() => setKatPencere(null)} />}
+
+        {duzenle && <AkilliDuzenle tasks={visibleTasks} tumGorevler={tasks} cats={cats} ai={ai} onUygula={onerileriUygula}
+                                   onClose={() => setDuzenle(false)} />}
+
+        {showNew && <NewTaskModal cats={cats} oneriModeli={oneriModeli} onClose={() => setShowNew(false)}
                                   onSave={(d, alsoPlan) => { const t = addTask(d); setShowNew(false); if (alsoPlan) setPlanFor(todayKey); else setSelId(t.id); }} />}
 
         {planFor && <PlanModal dateKey={planFor} tasks={tasks} cats={cats} scheduled={scheduledSet}
@@ -1395,7 +1463,7 @@ function CatAdder({ onAdd }) {
 /* =======================================================================
    6 · GÖREV DETAY PANELİ  (tek sayfa, tamamı kaydırılabilir)
    ======================================================================= */
-function TaskPanel({ task, cats, plan, onClose, onPatch, onAddSub, onDelSub, onDelete, onTime, onUnschedule, onGoWeek }) {
+function TaskPanel({ task, cats, plan, oneriModeli, onClose, onPatch, onAddSub, onDelSub, onDelete, onTime, onUnschedule, onGoWeek }) {
   const [sub, setSub] = useState("");
   const done = task.status === "Done";
   const sd = task.subTasks.filter(s => s.status === "Done").length;
@@ -1452,6 +1520,8 @@ function TaskPanel({ task, cats, plan, onClose, onPatch, onAddSub, onDelSub, onD
                     className="select" style={{ background: c.color, color: c.text, borderColor: "transparent", fontWeight: 800 }}>
               {cats.map(x => <option key={x.name} value={x.name}>{x.name}</option>)}
             </select>
+            <OneriEtiketi oneri={FlowClassify.oner(oneriModeli, task, task.id)} secili={task.category}
+                          onUygula={k => onPatch(t => ({ ...t, category: k }))} />
           </div>
           <div>
             <label className="text-[10px] font-black uppercase tracking-widest t-faint block mb-1.5">Teslim tarihi</label>
@@ -1553,11 +1623,13 @@ function TaskPanel({ task, cats, plan, onClose, onPatch, onAddSub, onDelSub, onD
 /* =======================================================================
    7 · YENİ GÖREV MODALI
    ======================================================================= */
-function NewTaskModal({ cats, onAddCat, onClose, onSave }) {
+function NewTaskModal({ cats, oneriModeli, onClose, onSave }) {
   const [f, setF] = useState({ title: "", category: cats[0] ? cats[0].name : "", priority: "Orta", status: "Not Started", details: "", due: "" });
   const [steps, setSteps] = useState([]);
   const [step, setStep] = useState("");
   const set = (k, v) => setF(p => ({ ...p, [k]: v }));
+  // Yazarken yalnızca cihaz içi öneri çalışır; Gemini'ye istek gitmez
+  const oneri = FlowClassify.oner(oneriModeli, { title: f.title, subTasks: steps.map(title => ({ title })) });
 
   return (
     <Modal onClose={onClose} width="600px">
@@ -1577,6 +1649,7 @@ function NewTaskModal({ cats, onAddCat, onClose, onSave }) {
             <select value={f.category} onChange={e => set("category", e.target.value)} className="select">
               {cats.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
             </select>
+            <OneriEtiketi oneri={oneri} secili={f.category} onUygula={k => set("category", k)} />
           </div>
           <div>
             <label className="text-[10px] font-black uppercase tracking-widest t-faint block mb-1.5">Öncelik</label>
@@ -2114,6 +2187,232 @@ function GelisimView({ tasks, plan, cats, habits, logs }) {
           </div>
         </Grafik>
       </div>
+    </div>
+  );
+}
+
+/* =======================================================================
+   10c · KATEGORİ YÖNETİMİ, ÖNERİ ve GEMİNİ AYARLARI
+   ======================================================================= */
+// Gemini ayarı ayrı kayıtta durur; yedeklere girmez (bozuksa da kopyalanmaz)
+const aiOku = () => {
+  try { const v = JSON.parse(localStorage.getItem("flow_ai")) || {}; return { anahtar: v.anahtar || "", model: v.model || "" }; }
+  catch (e) { return { anahtar: "", model: "" }; }
+};
+
+const OneriEtiketi = ({ oneri, secili, onUygula }) => !oneri || oneri.kategori === secili ? null : (
+  <button type="button" className="chip mt-1.5 cursor-pointer" data-oneri
+          style={{ background: "var(--accent-soft)", color: "var(--accent-text)", border: "1px dashed var(--accent)" }}
+          title={`Güven: ${oneri.guven}. Uygulamak için tıkla.`} onClick={() => onUygula(oneri.kategori)}>
+    Önerilen: {oneri.kategori}
+  </button>
+);
+
+function KategoriSatiri({ cat, cats, sayi, acikIslem, setAcikIslem, islemler }) {
+  const [ad, setAd] = useState(cat.name);
+  const [aciklama, setAciklama] = useState(cat.desc || "");
+  const [hedef, setHedef] = useState("");
+  useEffect(() => { setAd(cat.name); setAciklama(cat.desc || ""); }, [cat.name, cat.desc]);
+  const digerleri = cats.filter(c => c.name !== cat.name);
+  const hedefAd = digerleri.some(c => c.name === hedef) ? hedef : (digerleri[0] || {}).name;
+  const adKaydet = () => { if (ad.trim() === cat.name || !islemler.adlandir(cat.name, ad)) setAd(cat.name); };
+  const enter = e => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } };
+  return (
+    <div className="surface-2 border bd rounded-2xl p-3" data-kategori={cat.name}>
+      <div className="flex items-center gap-2">
+        <span className="chip shrink-0" style={{ background: cat.color, color: cat.text }}>{sayi} görev</span>
+        <input aria-label="Kategori adı" value={ad} onChange={e => setAd(e.target.value)} onBlur={adKaydet} onKeyDown={enter} className="input py-1.5" />
+      </div>
+      <input aria-label="Kategori açıklaması" value={aciklama} onChange={e => setAciklama(e.target.value)} onKeyDown={enter}
+             onBlur={() => islemler.acikla(cat.name, aciklama)} placeholder="Kısa açıklama (ör. ders, sınav, ödev)" className="input py-1.5 mt-2 text-xs" />
+      <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
+        <div className="flex flex-wrap gap-1.5">
+          {PALETTE.map((p, i) => (
+            <button key={p.color} type="button" aria-label={`Renk ${i + 1}`} aria-pressed={cat.color === p.color}
+                    className="w-6 h-6 rounded-lg text-[11px] font-black" style={{ background: p.color, color: p.text, border: `1.5px solid ${cat.color === p.color ? p.text : "transparent"}` }}
+                    onClick={() => islemler.boya(cat.name, p)}>{cat.color === p.color ? "✓" : ""}</button>
+          ))}
+        </div>
+        <div className="flex gap-1.5">
+          <button type="button" className="btn btn-sm" disabled={!digerleri.length} onClick={() => setAcikIslem({ ad: cat.name, tur: "birlestir" })}>Birleştir…</button>
+          <button type="button" className="btn btn-sm btn-danger" disabled={!digerleri.length} onClick={() => setAcikIslem({ ad: cat.name, tur: "sil" })}>Sil…</button>
+        </div>
+      </div>
+      {acikIslem && acikIslem.ad === cat.name && digerleri.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t bd">
+          <span className="text-[12px] font-bold t-sec">{acikIslem.tur === "sil" ? `Silinirken ${sayi} görev nereye taşınsın?` : "Hangi kategoriyle birleşsin?"}</span>
+          <select aria-label="Hedef kategori" value={hedefAd} onChange={e => setHedef(e.target.value)} className="select py-1.5" style={{ width: 150 }}>
+            {digerleri.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
+          </select>
+          <button type="button" className={"btn btn-sm " + (acikIslem.tur === "sil" ? "btn-danger" : "btn-primary")}
+                  onClick={() => { islemler.tasi(cat.name, hedefAd, acikIslem.tur); setAcikIslem(null); }}>
+            {acikIslem.tur === "sil" ? "Taşı ve sil" : "Birleştir"}
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAcikIslem(null)}>Vazgeç</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function KategoriModal({ cats, tasks, baslangic, islemler, onAdd, onClose }) {
+  const [acikIslem, setAcikIslem] = useState(baslangic ? { ad: baslangic, tur: "sil" } : null);
+  return (
+    <Modal onClose={onClose} width="560px">
+      <div className="px-6 py-4 border-b bd flex items-center justify-between shrink-0">
+        <h2 className="text-lg font-black title-gradient">Kategorileri yönet</h2>
+        <button className="icon-btn" aria-label="Kapat" onClick={onClose}><Ic d={I.x} /></button>
+      </div>
+      <div className="flex-1 overflow-y-auto scroll-thin px-6 py-5 flex flex-col gap-3">
+        {cats.map(c => (
+          <KategoriSatiri key={c.name} cat={c} cats={cats} sayi={tasks.filter(t => t.category === c.name).length}
+                          acikIslem={acikIslem} setAcikIslem={setAcikIslem} islemler={islemler} />
+        ))}
+        <div><CatAdder onAdd={onAdd} /></div>
+      </div>
+    </Modal>
+  );
+}
+
+function AkilliDuzenle({ tasks, tumGorevler, cats, ai, onUygula, onClose }) {
+  const [liste] = useState(tasks);                                     // pencere açıldığı andaki görevler
+  const yerel = () => {
+    const model = FlowClassify.egit(tumGorevler, cats);
+    return Object.fromEntries(liste.map(t => [t.id, FlowClassify.oner(model, t, t.id)]));
+  };
+  const satirYap = (oneriler) => Object.fromEntries(liste.map(t => {
+    const o = oneriler[t.id];
+    return [t.id, { hedef: o ? o.kategori : t.category, guven: o ? o.guven : null, sec: !!o && o.kategori !== t.category && o.guven !== "düşük" }];
+  }));
+  const [satirlar, setSatirlar] = useState(() => ai.anahtar ? {} : satirYap(yerel()));
+  const [yeniler, setYeniler] = useState([]);
+  const [bekliyor, setBekliyor] = useState(!!ai.anahtar);
+  const [hata, setHata] = useState("");
+
+  useEffect(() => {
+    if (!ai.anahtar) return;
+    let iptal = false;
+    FlowAI.siniflandir({ anahtar: ai.anahtar, model: ai.model, gorevler: liste, cats })
+      .then(r => {
+        if (iptal) return;
+        const oneriler = { ...r.oneriler };
+        r.yeniKategoriler.forEach(y => y.gorevler.forEach(id => { oneriler[id] = { kategori: y.ad, guven: "orta" }; }));
+        setYeniler(r.yeniKategoriler);
+        setSatirlar(satirYap(oneriler));
+      })
+      .catch(e => {
+        if (iptal) return;
+        setHata((e && e.tur ? e.message : "Gemini önerisi alınamadı.") + " Cihaz içi öneriler gösteriliyor.");
+        setSatirlar(satirYap(yerel()));
+      })
+      .finally(() => { if (!iptal) setBekliyor(false); });
+    return () => { iptal = true; };
+  }, []);
+
+  const degisiklikler = liste.filter(t => satirlar[t.id] && satirlar[t.id].sec && satirlar[t.id].hedef !== t.category)
+    .map(t => ({ id: t.id, kategori: satirlar[t.id].hedef }));
+  const degistir = (id, alan) => setSatirlar(s => ({ ...s, [id]: { ...s[id], ...alan } }));
+  const sirali = [...liste].sort((a, b) => {
+    const f = t => (satirlar[t.id] && satirlar[t.id].guven && satirlar[t.id].hedef !== t.category) ? 0 : 1;
+    return f(a) - f(b);
+  });
+  const sira = useRef(null);
+  if (!sira.current && !bekliyor) sira.current = sirali.map(t => t.id);   // seçim yaparken satırlar yer değiştirmesin
+  const gosterilen = (sira.current || []).map(id => liste.find(t => t.id === id));
+
+  return (
+    <Modal onClose={onClose} width="720px">
+      <div className="px-6 py-4 border-b bd flex items-center justify-between shrink-0">
+        <div>
+          <h2 className="text-lg font-black title-gradient leading-tight">Akıllı düzenle</h2>
+          <p className="text-[12px] font-bold t-muted mt-0.5">{liste.length} görev · {ai.anahtar && !hata ? "Gemini" : "cihaz içi öneri"} · onaylamadan hiçbir şey değişmez</p>
+        </div>
+        <button className="icon-btn" aria-label="Kapat" onClick={onClose}><Ic d={I.x} /></button>
+      </div>
+      <div className="flex-1 overflow-y-auto scroll-thin px-6 py-4 flex flex-col gap-2">
+        {hata && <p role="alert" className="text-[12.5px] font-bold rounded-xl p-3" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>{hata}</p>}
+        {bekliyor && <p className="text-[13px] font-bold t-muted text-center py-8">Gemini inceliyor…</p>}
+        {!bekliyor && !liste.length && <Empty icon="🗂️" title="Filtrede görev yok" sub="Filtreyi temizleyip yeniden dene." />}
+        {yeniler.length > 0 && <p className="text-[12px] font-semibold t-muted">Önerilen yeni kategoriler: <b>{yeniler.map(y => y.ad).join(", ")}</b> (yalnızca seçtiğin satırlar için oluşturulur)</p>}
+        {gosterilen.map(t => {
+          const s = satirlar[t.id];
+          return (
+            <div key={t.id} className="surface-2 border bd rounded-xl p-2.5 flex flex-wrap items-center gap-2" data-gorev={t.id}>
+              <input type="checkbox" className="check sm" aria-label={`${t.title}: uygula`} checked={s.sec && s.hedef !== t.category}
+                     disabled={s.hedef === t.category} onChange={e => degistir(t.id, { sec: e.target.checked })} />
+              <span className="text-[13px] font-bold t-main flex-1 min-w-[140px] break-words">{t.title}</span>
+              <span className="chip" style={{ background: "var(--surface-3)", color: "var(--muted)" }}>{t.category}</span>
+              <span className="t-faint text-xs font-bold">→</span>
+              <select aria-label={`${t.title}: yeni kategori`} value={s.hedef} className="select py-1.5 text-xs" style={{ width: 150 }}
+                      onChange={e => degistir(t.id, { hedef: e.target.value, sec: e.target.value !== t.category })}>
+                {cats.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
+                {yeniler.map(y => <option key={y.ad} value={y.ad}>{y.ad} (yeni)</option>)}
+              </select>
+              <span className="text-[11px] font-bold t-muted" style={{ width: 82 }}>{s.guven ? "güven: " + s.guven : "öneri yok"}</span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="px-6 py-4 border-t bd flex justify-end gap-2 shrink-0">
+        <button className="btn" onClick={onClose}>Vazgeç</button>
+        <button className="btn btn-primary px-5" disabled={bekliyor || !degisiklikler.length} style={bekliyor || !degisiklikler.length ? { opacity: .5 } : null}
+                onClick={() => onUygula(degisiklikler, yeniler)}>Uygula ({degisiklikler.length})</button>
+      </div>
+    </Modal>
+  );
+}
+
+function AiAyarlari({ ai, setAi }) {
+  const [anahtar, setAnahtar] = useState("");
+  const [model, setModel] = useState(ai.model);
+  const [durum, setDurum] = useState(null);                            // { tamam, metin }
+  const [deniyor, setDeniyor] = useState(false);
+  const kaydet = () => {
+    const yeni = { anahtar: anahtar.trim() || ai.anahtar, model: model.trim() };
+    try { localStorage.setItem("flow_ai", JSON.stringify(yeni)); } catch (e) { setDurum({ tamam: false, metin: "Ayar kaydedilemedi (depolama dolu ya da kapalı)." }); return; }
+    setAi(yeni); setAnahtar(""); setDurum({ tamam: true, metin: "Kaydedildi." });
+  };
+  const sil = () => {
+    localStorage.removeItem("flow_ai");
+    setAi({ anahtar: "", model: "" }); setAnahtar(""); setModel(""); setDurum({ tamam: true, metin: "Anahtar silindi." });
+  };
+  const sina = async () => {
+    setDeniyor(true); setDurum(null);
+    try {
+      await FlowAI.sina({ anahtar: anahtar.trim() || ai.anahtar, model: model.trim() });
+      setDurum({ tamam: true, metin: "Bağlantı çalışıyor." });
+    } catch (e) {
+      setDurum({ tamam: false, metin: e && e.tur ? e.message : "Bağlantı denenemedi." });
+    }
+    setDeniyor(false);
+  };
+  const varAnahtar = !!(anahtar.trim() || ai.anahtar);
+  return (
+    <div className="card p-6 mt-4">
+      <h3 className="font-extrabold t-main mb-1">Gemini ile gelişmiş öneri (isteğe bağlı)</h3>
+      <p className="text-xs font-medium t-muted mb-2 leading-relaxed">
+        Anahtar girmezsen uygulama eksiksiz çalışır; öneriler cihazında hesaplanır. Anahtar girersen “Akıllı düzenle” Gemini'ye
+        <b> yalnızca görev başlıklarını, alt adım başlıklarını, kategori adlarını ve kategori açıklamalarını</b> gönderir.
+        Açıklama metinleri, günlük notlar ve adın gönderilmez.
+      </p>
+      <p className="text-xs font-bold mb-4" style={{ color: "var(--warn)" }}>
+        Ücretsiz katmanda Google, gönderilen içeriği ürünlerini geliştirmek için kullanabilir.
+      </p>
+      <form onSubmit={e => { e.preventDefault(); kaydet(); }} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="text-[11px] font-black t-muted">API anahtarı {ai.anahtar && "(kayıtlı)"}
+          <input type="password" autoComplete="new-password" value={anahtar} onChange={e => setAnahtar(e.target.value)} className="input mt-1"
+                 placeholder={ai.anahtar ? "Değiştirmek için yeni anahtar yaz" : "Google AI Studio anahtarın"} />
+        </label>
+        <label className="text-[11px] font-black t-muted">Model
+          <input value={model} onChange={e => setModel(e.target.value)} className="input mt-1" placeholder={FlowAI.VARSAYILAN_MODEL} />
+        </label>
+        <div className="flex flex-wrap gap-2 sm:col-span-2">
+          <button type="submit" className="btn btn-primary">Kaydet</button>
+          <button type="button" className="btn" disabled={!varAnahtar || deniyor} onClick={sina}>{deniyor ? "Deneniyor…" : "Bağlantıyı test et"}</button>
+          <button type="button" className="btn btn-danger" disabled={!ai.anahtar} onClick={sil}>Anahtarı sil</button>
+        </div>
+      </form>
+      {durum && <p role="status" className="text-[12.5px] font-bold mt-3" style={{ color: durum.tamam ? "var(--ok)" : "var(--danger)" }}>{durum.tamam ? "✓ " : "✕ "}{durum.metin}</p>}
     </div>
   );
 }
