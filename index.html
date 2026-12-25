@@ -143,14 +143,73 @@ const minutesOf = (time) => {
 const durationOf = (time) => {
   if (!time || !time.includes("-")) return 0;
   const [a, b] = time.split("-").map(s => minutesOf(s.trim()));
-  return a == null || b == null ? 0 : Math.max(0, b - a);
+  if (a == null || b == null) return 0;
+  return b >= a ? b - a : b + 24 * 60 - a;                                     // gece yarısını geçen aralık
 };
 const fmtDur = (mins) => {
   if (!mins) return "0 sa";
   const h = Math.floor(mins / 60), m = mins % 60;
   return (h ? h + " sa " : "") + (m ? m + " dk" : "") || "0 sa";
 };
-const loadLS = (k, fb) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch (e) { return fb; } };
+/* ---- Depolama: bozuk kayıt üzerine yazılmadan önce yedeklenir, yazma hataları gösterilir ---- */
+const DEPO_UYARILARI = [];
+const KILITLI = new Set();               // yedeği alınamayan bozuk kayıtların üzerine yazılmaz
+let uyariDinleyici = null;
+const uyar = (metin) => {
+  if (DEPO_UYARILARI.includes(metin)) return;
+  DEPO_UYARILARI.push(metin);
+  if (uyariDinleyici) uyariDinleyici();
+};
+const yazLS = (k, v) => {
+  if (KILITLI.has(k)) return;
+  try { localStorage.setItem(k, v); }
+  catch (e) { uyar("Değişiklikler kaydedilemedi (tarayıcı depolaması dolu ya da kapalı olabilir). Sayfayı kapatmadan önce Ayarlar'dan JSON yedeği indir."); }
+};
+const nesne = v => !!v && typeof v === "object" && !Array.isArray(v);
+const nesneListesi = v => Array.isArray(v) && v.every(nesne);
+const gorevListesi = v => nesneListesi(v) && v.every(t => t.subTasks == null || nesneListesi(t.subTasks));
+const planSozlugu = v => nesne(v) && Object.values(v).every(nesneListesi);
+// `yoksa`: kayıt hiç yoksa dönen değer · `bozuksa`: okunamıyorsa dönen değer
+const loadLS = (k, yoksa, gecerli, bozuksa = yoksa) => {
+  let ham = null;
+  try {
+    ham = localStorage.getItem(k);
+    if (!ham) return yoksa;
+    const v = JSON.parse(ham);
+    if (v === null) return yoksa;
+    if (gecerli && !gecerli(v)) throw new Error("beklenmeyen biçim");
+    return v;
+  } catch (e) {
+    if (ham) {
+      try { localStorage.setItem(`flow_bozuk_${k}_${Date.now()}`, ham); }
+      catch (e2) { KILITLI.add(k); }
+      uyar(`“${k}” kaydı okunamadı. Ham metin ayrı bir anahtara yedeklendi; yedeği indirip saklamanı öneririm.`);
+      if (KILITLI.has(k)) uyar(`“${k}” yedeklenemediği için üzerine yazılmayacak.`);
+    }
+    return bozuksa;
+  }
+};
+
+// Uygulamanın kullandığı bütün anahtarlar (aynı adresteki başka projelere dokunulmaz)
+const UYGULAMA_ANAHTARLARI = [
+  "flow_name","flow_theme","flow_cats","flow_tasks","flow_plan","flow_habits","flow_logs","flow_ai",
+  "notion_categories","notion_tasks","notion_weekly_plan","notion_habits","notion_habit_logs","notion_theme",
+  "task_current_user","task_users"
+];
+const uygulamaAnahtarlari = () => Object.keys(localStorage).filter(k => UYGULAMA_ANAHTARLARI.includes(k) || k.startsWith("flow_bozuk_"));
+const sifirla = () => uygulamaAnahtarlari().forEach(k => localStorage.removeItem(k));
+
+const dosyaIndir = (ad, metin) => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([metin], { type: "application/json;charset=utf-8" }));
+  a.download = ad;
+  a.click(); URL.revokeObjectURL(a.href);
+};
+const hamYedekIndir = () => {
+  const veri = {};
+  uygulamaAnahtarlari().filter(k => k !== "flow_ai").forEach(k => { veri[k] = localStorage.getItem(k); });   // anahtar yedeğe girmez
+  dosyaIndir(`flow-ham-yedek-${iso(new Date())}.json`, JSON.stringify(veri, null, 2));
+};
 
 /* ---- PDF ölçekleme: içerik azsa yazı büyür, çoksa sığacak kadar küçülür ----
    A4 yatay, 8mm kenar boşluğu: sütun genişliği ~147px, başlık/altlık düşünce
@@ -215,6 +274,52 @@ const setTaskStatus = (t, status) =>
   syncFlags({ ...t, status, subTasks: status === "Done" ? t.subTasks.map(s => ({ ...s, status: "Done" })) : t.subTasks });
 const setSubStatus = (t, subId, status) =>
   rollUp({ ...t, subTasks: t.subTasks.map(s => s.id === subId ? { ...s, status } : s) });
+
+/* ---- Görev değişikliğini plan satırlarına yansıtma ----
+   Yalnızca durumu gerçekten değişen adımın ya da ana görevin satırları güncellenir;
+   böylece diğer günlerdeki "Bitti" işaretleri korunur. */
+const syncPlan = (p, cur, next) => {
+  const hepsiBitti = next.status === "Done" && cur.status !== "Done";
+  const degisen = new Set(next.subTasks.filter(s => {
+    const o = cur.subTasks.find(x => x.id === s.id);
+    return o && o.status !== s.status;
+  }).map(s => s.id));
+  const anaDegisti = next.status !== cur.status && next.subTasks.length === cur.subTasks.length;
+  if (!hepsiBitti && !degisen.size && !anaDegisti) return p;
+  return Object.fromEntries(Object.entries(p).map(([k, arr]) => [k, (arr || []).map(i => {
+    if (i.taskId !== next.id) return i;
+    const ilgili = hepsiBitti || (i.subTaskId ? degisen.has(i.subTaskId) : anaDegisti);
+    if (!ilgili) return i;
+    const s = i.subTaskId ? (next.subTasks.find(x => x.id === i.subTaskId) || {}).status : next.status;
+    return s ? { ...i, status: s } : i;
+  })]));
+};
+
+// Biten bir görevin/adımın satırı kopyalandıysa durumu bütün satırlarına bakarak yeniden hesapla
+const yenidenTuret = (gorevler, plan, hedefler) => {
+  const satirlar = Object.values(plan).flat();
+  return gorevler.map(g => hedefler.filter(h => h.taskId === g.id).reduce((t, h) => {
+    const hedef = h.subTaskId ? t.subTasks.find(s => s.id === h.subTaskId) : t;
+    if (!hedef || hedef.status !== "Done") return t;
+    const biten = satirlar.some(i => i.taskId === t.id && (i.subTaskId || null) === (h.subTaskId || null) && i.status === "Done");
+    const durum = biten ? "In Progress" : "Not Started";
+    return h.subTaskId ? setSubStatus(t, h.subTaskId, durum) : syncFlags({ ...t, status: durum });
+  }, g));
+};
+
+// Silinen satırları eski sıralarına geri koyar (zaten duruyorsa dokunmaz)
+const satirlariGeriKoy = (p, satirlar) => {
+  const n = { ...p };
+  satirlar.forEach(({ key, index, item }) => {
+    const arr = [...(n[key] || [])];
+    if (arr.some(i => i.id === item.id)) return;
+    arr.splice(Math.min(index, arr.length), 0, item);
+    n[key] = arr;
+  });
+  return n;
+};
+const satirlariBul = (p, secim) => Object.entries(p).flatMap(([key, arr]) =>
+  (arr || []).map((item, index) => ({ key, index, item })).filter(x => secim(x.item, x.key)));
 
 /* =======================================================================
    3 · KÜÇÜK BİLEŞENLER
@@ -323,23 +428,23 @@ function Empty({ icon, title, sub }) {
    ======================================================================= */
 function App() {
   /* ---------- profil & tema ---------- */
-  const [name, setName] = useState(() => localStorage.getItem("flow_name") || (loadLS("task_current_user", {}) || {}).name || "");
+  const [name, setName] = useState(() => localStorage.getItem("flow_name") || (loadLS("task_current_user", {}, nesne) || {}).name || "");
   const [nameDraft, setNameDraft] = useState("");
   const [dark, setDark] = useState(() => localStorage.getItem("flow_theme") === "dark");
 
   /* ---------- veri ---------- */
-  const [cats, setCats] = useState(() => loadLS("flow_cats", null) || loadLS("notion_categories", DEFAULT_CATS));
-  const [tasks, setTasks] = useState(() => (loadLS("flow_tasks", null) || loadLS("notion_tasks", [])).map(normalizeTask));
+  const [cats, setCats] = useState(() => loadLS("flow_cats", null, nesneListesi, DEFAULT_CATS) || loadLS("notion_categories", DEFAULT_CATS, nesneListesi));
+  const [tasks, setTasks] = useState(() => (loadLS("flow_tasks", null, gorevListesi, []) || loadLS("notion_tasks", [], gorevListesi)).map(normalizeTask));
   const [plan, setPlan] = useState(() => {
-    const v = loadLS("flow_plan", null);
+    const v = loadLS("flow_plan", null, planSozlugu, {});
     if (v) return v;
-    const old = loadLS("notion_weekly_plan", null);   // eski gün-adı anahtarlı planı bu haftaya taşı
+    const old = loadLS("notion_weekly_plan", null, nesne);   // eski gün-adı anahtarlı planı bu haftaya taşı
     const out = {};
     if (old) { const mon = mondayOf(new Date()); DAYS.forEach((d, i) => { if (Array.isArray(old[d]) && old[d].length) out[iso(addDays(mon, i))] = old[d].map(({ status, ...r }) => r); }); }
     return out;
   });
-  const [habits, setHabits] = useState(() => loadLS("flow_habits", null) || loadLS("notion_habits", [{ id: "habit_1", title: "Su iç (2.5 L)" }]));
-  const [logs, setLogs] = useState(() => loadLS("flow_logs", null) || loadLS("notion_habit_logs", {}));
+  const [habits, setHabits] = useState(() => loadLS("flow_habits", null, nesneListesi, []) || loadLS("notion_habits", [{ id: "habit_1", title: "Su iç (2.5 L)" }], nesneListesi));
+  const [logs, setLogs] = useState(() => loadLS("flow_logs", null, nesne, {}) || loadLS("notion_habit_logs", {}, nesne));
 
   /* ---------- arayüz ---------- */
   const [view, setView] = useState("weekly");
@@ -363,29 +468,27 @@ function App() {
   const dragRef = useRef(null);
   const dropAtRef = useRef(null);
   const fileRef = useRef(null);
-  const undoRef = useRef(null);
 
   /* ---------- kalıcılık ---------- */
-  useEffect(() => { if (name) localStorage.setItem("flow_name", name); }, [name]);
-  useEffect(() => { localStorage.setItem("flow_cats", JSON.stringify(cats)); }, [cats]);
-  useEffect(() => { localStorage.setItem("flow_tasks", JSON.stringify(tasks)); }, [tasks]);
-  useEffect(() => { localStorage.setItem("flow_plan", JSON.stringify(plan)); }, [plan]);
-  useEffect(() => { localStorage.setItem("flow_habits", JSON.stringify(habits)); }, [habits]);
-  useEffect(() => { localStorage.setItem("flow_logs", JSON.stringify(logs)); }, [logs]);
+  useEffect(() => { if (name) yazLS("flow_name", name); }, [name]);
+  useEffect(() => { yazLS("flow_cats", JSON.stringify(cats)); }, [cats]);
+  useEffect(() => { yazLS("flow_tasks", JSON.stringify(tasks)); }, [tasks]);
+  useEffect(() => { yazLS("flow_plan", JSON.stringify(plan)); }, [plan]);
+  useEffect(() => { yazLS("flow_habits", JSON.stringify(habits)); }, [habits]);
+  useEffect(() => { yazLS("flow_logs", JSON.stringify(logs)); }, [logs]);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
-    localStorage.setItem("flow_theme", dark ? "dark" : "light");
+    yazLS("flow_theme", dark ? "dark" : "light");
   }, [dark]);
   useEffect(() => { if (!habitId && habits.length) setHabitId(habits[0].id); }, [habits, habitId]);
 
   /* ---------- bildirim + geri al ---------- */
   const toast = useCallback((msg, undo) => {
     const id = uid("t");
-    undoRef.current = undo || null;
-    setToasts(t => [...t.slice(-2), { id, msg, undo: !!undo }]);
+    setToasts(t => [...t.slice(-2), { id, msg, undo }]);                       // her bildirim kendi geri alma işlevini taşır
     setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), undo ? 7000 : 2600);
   }, []);
-  const runUndo = (id) => { if (undoRef.current) { undoRef.current(); undoRef.current = null; } setToasts(t => t.filter(x => x.id !== id)); };
+  const runUndo = (t) => { t.undo(); setToasts(ts => ts.filter(x => x.id !== t.id)); };
   const ask = (title, body, onYes, opts = {}) => setConfirm({ title, body, onYes, ...opts });
 
   /* =====================================================================
@@ -461,7 +564,7 @@ function App() {
      ===================================================================== */
   const patch = (id, fn) => setTasks(ts => ts.map(t => t.id === id ? fn(t) : t));
 
-  // Görev tarafındaki durum değişikliğini o görevin TÜM plan satırlarına yansıt
+  // Görev tamamen bittiğinde o görevin TÜM plan satırlarını kapat
   const mirrorPlan = (p, task) => Object.fromEntries(Object.entries(p).map(([k, arr]) => [k, (arr || []).map(i => {
     if (i.taskId !== task.id) return i;
     const s = i.subTaskId ? (task.subTasks.find(x => x.id === i.subTaskId) || {}).status : task.status;
@@ -473,10 +576,7 @@ function App() {
     const cur = taskMap[id]; if (!cur) return;
     const next = fn(cur);
     setTasks(ts => ts.map(t => t.id === id ? next : t));
-    const stChanged = next.status !== cur.status ||
-      next.subTasks.some((s, k) => !cur.subTasks[k] || cur.subTasks[k].status !== s.status) ||
-      next.subTasks.length !== cur.subTasks.length;
-    if (stChanged) setPlan(p => mirrorPlan(p, next));
+    setPlan(p => syncPlan(p, cur, next));
   };
 
   const addTask = (data) => {
@@ -486,18 +586,39 @@ function App() {
     return t;
   };
   const removeTask = (id) => {
-    const snapT = tasks, snapP = plan;
+    const index = tasks.findIndex(t => t.id === id); if (index < 0) return;
+    const silinen = tasks[index], satirlar = satirlariBul(plan, i => i.taskId === id);
     setTasks(ts => ts.filter(t => t.id !== id));
     setPlan(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.filter(i => i.taskId !== id)])));
     if (selId === id) setSelId(null);
-    toast("Görev silindi", () => { setTasks(snapT); setPlan(snapP); });
+    toast("Görev silindi", () => {
+      setTasks(ts => ts.some(t => t.id === id) ? ts : [...ts.slice(0, index), silinen, ...ts.slice(index)]);
+      setPlan(p => satirlariGeriKoy(p, satirlar));
+    });
   };
   const addSub = (id, title) => { if (title.trim()) applyTask(id, t => rollUp({ ...t, subTasks: [...t.subTasks, { id: uid("sub"), title: title.trim(), status: "Not Started" }] })); };
   const delSub = (id, sid) => {
-    const snapT = tasks, snapP = plan;
-    applyTask(id, t => rollUp({ ...t, subTasks: t.subTasks.filter(s => s.id !== sid) }));
+    const cur = taskMap[id]; if (!cur) return;
+    const index = cur.subTasks.findIndex(s => s.id === sid); if (index < 0) return;
+    const silinen = cur.subTasks[index];
+    const kaldir = t => rollUp({ ...t, subTasks: t.subTasks.filter(s => s.id !== sid) });
+    const sonraki = syncPlan(plan, cur, kaldir(cur));
+    const silinenSatirlar = satirlariBul(plan, i => i.subTaskId === sid);
+    // Silme görevi bitirdiyse kapanan diğer satırların eski durumu
+    const eskiDurum = {};
+    Object.entries(sonraki).forEach(([k, arr]) => (arr || []).forEach(i => {
+      const o = (plan[k] || []).find(x => x.id === i.id);
+      if (o && o.status !== i.status) eskiDurum[i.id] = o.status;
+    }));
+    applyTask(id, kaldir);
     setPlan(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.filter(i => i.subTaskId !== sid)])));
-    toast("Adım silindi", () => { setTasks(snapT); setPlan(snapP); });
+    toast("Adım silindi", () => {
+      patch(id, t => t.subTasks.some(s => s.id === sid) ? t : syncFlags({ ...t,
+        status: cur.status, completedAt: cur.completedAt,
+        subTasks: [...t.subTasks.slice(0, index), silinen, ...t.subTasks.slice(index)] }));
+      setPlan(p => satirlariGeriKoy(Object.fromEntries(Object.entries(p).map(([k, v]) =>
+        [k, v.map(i => i.id in eskiDurum ? { ...i, status: eskiDurum[i.id] } : i)])), silinenSatirlar));
+    });
   };
 
   const addCat = (nm) => {
@@ -527,9 +648,9 @@ function App() {
     setPlan(p => ({ ...p, [key]: [...(p[key] || []), { id: uid("wp"), taskId, subTaskId: subTaskId || null, time: time || "", note: "", status: st }] }));
   };
   const removeFromPlan = (key, id) => {
-    const snap = plan;
+    const satirlar = satirlariBul(plan, (i, k) => k === key && i.id === id);
     setPlan(p => ({ ...p, [key]: (p[key] || []).filter(i => i.id !== id) }));
-    toast("Programdan çıkarıldı", () => setPlan(snap));
+    toast("Programdan çıkarıldı", () => setPlan(p => satirlariGeriKoy(p, satirlar)));
   };
   const patchItem = (key, id, fields) =>
     setPlan(p => ({ ...p, [key]: (p[key] || []).map(i => i.id === id ? { ...i, ...fields } : i) }));
@@ -558,35 +679,42 @@ function App() {
 
   const clearDay = (key) => {
     if (!(plan[key] || []).length) return;
-    const snap = plan;
+    const satirlar = satirlariBul(plan, (i, k) => k === key);
     ask(`${longDate(key)} temizlensin mi?`, "Bu günün planı silinir; görevlerin kendisi kalır.", () => {
       setPlan(p => ({ ...p, [key]: [] }));
-      toast("Gün temizlendi", () => setPlan(snap));
+      toast("Gün temizlendi", () => setPlan(p => satirlariGeriKoy(p, satirlar)));
     }, { danger: true, yes: "Temizle" });
   };
   const clearWeek = () => {
     if (!dayKeys.some(k => (plan[k] || []).length)) return toast("Bu hafta zaten boş");
-    const snap = plan;
+    const satirlar = satirlariBul(plan, (i, k) => dayKeys.includes(k));
     ask("Tüm hafta sıfırlansın mı?", `${weekLabel(weekStart)} haftasındaki tüm plan satırları silinir.\nGörevlerin kendisi ve diğer haftalar etkilenmez.`, () => {
       setPlan(p => { const n = { ...p }; dayKeys.forEach(k => delete n[k]); return n; });
-      toast("Hafta sıfırlandı", () => setPlan(snap));
+      toast("Hafta sıfırlandı", () => setPlan(p => satirlariGeriKoy(p, satirlar)));
     }, { danger: true, yes: "Haftayı sıfırla" });
+  };
+  // Kopyalanan satırlar her zaman "Başlamadı" açılır
+  const satirEkle = (ekler) => {                       // ekler: [{ key, item }]
+    const yeni = ekler.map(({ key, item }) => ({ key, item: { ...item, id: uid("wp"), status: "Not Started" } }));
+    const ekle = p => yeni.reduce((n, { key, item }) => ({ ...n, [key]: [...(n[key] || []), item] }), p);
+    const sonPlan = ekle(plan);
+    const sonGorevler = yenidenTuret(tasks, sonPlan, yeni.map(x => x.item));
+    const degisen = tasks.filter((t, i) => t !== sonGorevler[i]);
+    setPlan(ekle);
+    setTasks(ts => yenidenTuret(ts, sonPlan, yeni.map(x => x.item)));
+    return () => {                                     // geri al
+      const ids = new Set(yeni.map(x => x.item.id));
+      setPlan(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.filter(i => !ids.has(i.id))])));
+      setTasks(ts => ts.map(t => degisen.find(d => d.id === t.id) || t));
+    };
   };
   const copyPrevWeek = () => {
     const prev = DAYS.map((_, i) => iso(addDays(weekStart, i - 7)));
     const src = prev.flatMap((k, i) => (plan[k] || []).map(it => ({ i, it })));
     if (!src.length) return toast("Önceki hafta boş");
-    const snap = plan;
     ask("Önceki hafta kopyalansın mı?", `${src.length} plan satırı bu haftanın aynı günlerine eklenecek.`, () => {
-      setPlan(p => {
-        const n = { ...p };
-        src.forEach(({ i, it }) => {
-          const k = dayKeys[i];
-          n[k] = [...(n[k] || []), { ...it, id: uid("wp") }];
-        });
-        return n;
-      });
-      toast(src.length + " satır kopyalandı", () => setPlan(snap));
+      const geri = satirEkle(src.map(({ i, it }) => ({ key: dayKeys[i], item: it })));
+      toast(src.length + " satır kopyalandı", geri);
     }, { yes: "Kopyala" });
   };
   const sortDay = (key) => setPlan(p => ({
@@ -673,11 +801,7 @@ function App() {
 
   /* ---------- yedekleme ---------- */
   const exportData = () => {
-    const blob = new Blob([JSON.stringify({ v: 2, name, cats, tasks, plan, habits, logs }, null, 2)], { type: "application/json;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `flow-yedek-${iso(new Date())}.json`;
-    a.click(); URL.revokeObjectURL(a.href);
+    dosyaIndir(`flow-yedek-${iso(new Date())}.json`, JSON.stringify({ v: 2, name, cats, tasks, plan, habits, logs }, null, 2));
     toast("Yedek indirildi");
   };
   const importData = (e) => {
@@ -686,6 +810,10 @@ function App() {
     rd.onload = ev => {
       try {
         const d = JSON.parse(ev.target.result);
+        // Bozuk bir dosya mevcut verinin üzerine yazılmasın
+        const uygun = (v, f) => v == null || f(v);
+        if (!uygun(d.cats || d.categories, nesneListesi) || !uygun(d.tasks, gorevListesi) || !uygun(d.habits, nesneListesi) ||
+            !uygun(d.logs || d.habitLogs, nesne) || !uygun(d.plan || d.weeklyPlan, planSozlugu)) throw new Error("biçim");
         if (d.cats || d.categories) setCats(d.cats || d.categories);
         if (d.tasks) setTasks(d.tasks.map(normalizeTask));
         if (d.habits) setHabits(d.habits);
@@ -913,8 +1041,8 @@ function App() {
 
                       {copying && (
                         <button className="btn btn-primary w-full mb-2 py-2 text-[11px]" onClick={() => {
-                          setPlan(p => ({ ...p, [key]: [...(p[key] || []), { ...copying.item, id: uid("wp") }] }));
-                          setCopying(null); toast("Kopyalandı → " + shortDate(key));
+                          const geri = satirEkle([{ key, item: copying.item }]);
+                          setCopying(null); toast("Kopyalandı → " + shortDate(key), geri);
                         }}>📥 Buraya kopyala</button>
                       )}
 
@@ -972,9 +1100,9 @@ function App() {
                                 </div>
                               </div>
 
-                              <div className="flex items-center justify-between gap-1 mt-2">
+                              <div className="flex flex-wrap items-center justify-between gap-1 mt-2">
                                 <StatusPill value={r.status} onChange={v => setItemStatus(key, item.id, v)} />
-                                <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                                <div className="flex flex-wrap items-center justify-end ml-auto gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
                                   <button className="icon-btn" style={{ width: 24, height: 24 }} title="Yukarı taşı" disabled={ri === 0}
                                           onClick={e => { e.stopPropagation(); moveItem(key, index, -1); }}><Ic d={I.up} c="w-3.5 h-3.5" /></button>
                                   <button className="icon-btn" style={{ width: 24, height: 24 }} title="Aşağı taşı" disabled={ri === rows.length - 1}
@@ -1178,7 +1306,7 @@ function App() {
                 <h3 className="font-extrabold mb-1" style={{ color: "var(--danger)" }}>Tüm verileri sil</h3>
                 <p className="text-xs font-medium t-muted mb-4">Görevler, planlar, alışkanlıklar ve isim dâhil her şey silinir. Geri alınamaz.</p>
                 <button className="btn btn-danger" onClick={() => ask("Her şey silinsin mi?", "Bu işlem geri alınamaz. Önce yedek almanı öneririm.", () => {
-                  ["flow_name","flow_cats","flow_tasks","flow_plan","flow_habits","flow_logs"].forEach(k => localStorage.removeItem(k));
+                  sifirla();
                   location.reload();
                 }, { danger: true, yes: "Evet, sil" })}>Verileri sıfırla</button>
               </div>
@@ -1223,7 +1351,7 @@ function App() {
           {toasts.map(t => (
             <div key={t.id} className="toast pointer-events-auto">
               <span>{t.msg}</span>
-              {t.undo && <button className="btn btn-sm" onClick={() => runUndo(t.id)}>Geri al</button>}
+              {t.undo && <button className="btn btn-sm" onClick={() => runUndo(t)}>Geri al</button>}
             </div>
           ))}
         </div>
@@ -1738,8 +1866,56 @@ function HabitsView({ habits, setHabits, logs, setLogs, habitId, setHabitId, mon
   );
 }
 
+/* =======================================================================
+   11 · HATA SINIRI ve DEPOLAMA UYARISI
+   ======================================================================= */
+class HataSiniri extends React.Component {
+  constructor(props) { super(props); this.state = { hata: null }; }
+  static getDerivedStateFromError(hata) { return { hata }; }
+  render() {
+    if (!this.state.hata) return this.props.children;
+    return (
+      <div className="min-h-screen flex items-center justify-center p-5">
+        <div role="alert" className="card p-6 w-full max-w-xl">
+          <h2 className="text-lg font-black t-main mb-2">Ekran çizilirken bir hata oluştu</h2>
+          <p className="text-[13px] font-medium t-muted mb-3">Verilerin silinmedi. Önce yedeğini indir, sonra sayfayı yenile.</p>
+          <pre className="surface-2 border bd rounded-xl p-3 text-[12px] whitespace-pre-wrap break-words mb-4" style={{ color: "var(--danger)" }}>
+            {String((this.state.hata && this.state.hata.message) || this.state.hata)}
+          </pre>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn btn-primary" onClick={hamYedekIndir}>Ham verinin yedeğini indir</button>
+            <button className="btn" onClick={() => location.reload()}>Sayfayı yenile</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
+
+function DepoUyarisi() {
+  const [, yenile] = useState(0);
+  const [kapali, setKapali] = useState(0);             // kapatılan uyarı sayısı
+  useEffect(() => {
+    uyariDinleyici = () => yenile(n => n + 1);
+    yenile(n => n + 1);
+    return () => { uyariDinleyici = null; };
+  }, []);
+  const liste = DEPO_UYARILARI.slice(kapali);
+  if (!liste.length) return null;
+  return (
+    <div role="alert" className="card fixed top-3 left-3 right-3 md:left-auto md:max-w-md z-[80] p-4" style={{ borderColor: "var(--danger)" }}>
+      <h3 className="text-[13px] font-extrabold mb-1" style={{ color: "var(--danger)" }}>Depolama uyarısı</h3>
+      {liste.map(u => <p key={u} className="text-[12px] font-semibold t-sec mb-1.5">{u}</p>)}
+      <div className="flex gap-2 mt-2">
+        <button className="btn btn-sm btn-primary" onClick={hamYedekIndir}>Ham verinin yedeğini indir</button>
+        <button className="btn btn-sm" onClick={() => setKapali(DEPO_UYARILARI.length)}>Kapat</button>
+      </div>
+    </div>
+  );
+}
+
 window.__flowBoot = true;
-ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+ReactDOM.createRoot(document.getElementById("root")).render(<HataSiniri><App /><DepoUyarisi /></HataSiniri>);
 </script>
 </body>
 </html>
