@@ -32,6 +32,8 @@
 <div id="root"></div>
 <div id="print-sheet"></div>
 
+<script src="js/stats.js"></script>
+
 <script>
   // Beyaz ekran yerine hatayı ekranda göster
   window.__flowBoot = false;
@@ -135,17 +137,13 @@ const isoWeekNo = (d) => {
   const first = new Date(t.getFullYear(), 0, 4);
   return 1 + Math.round(((t - first) / 86400000 - 3 + ((first.getDay() + 6) % 7)) / 7);
 };
+const durationOf = FlowStats.durationOf;                                       // js/stats.js
 const minutesOf = (time) => {
   if (!time) return null;
   const m = /^(\d{1,2}):(\d{2})/.exec(time);
   return m ? (+m[1]) * 60 + (+m[2]) : null;
 };
-const durationOf = (time) => {
-  if (!time || !time.includes("-")) return 0;
-  const [a, b] = time.split("-").map(s => minutesOf(s.trim()));
-  if (a == null || b == null) return 0;
-  return b >= a ? b - a : b + 24 * 60 - a;                                     // gece yarısını geçen aralık
-};
+
 const fmtDur = (mins) => {
   if (!mins) return "0 sa";
   const h = Math.floor(mins / 60), m = mins % 60;
@@ -237,13 +235,23 @@ const psFontSize = (days) => {
 };
 const trLower = s => (s || "").toLocaleLowerCase("tr-TR");
 
+/* ---- Bitiş zamanı: "Done" olunca yazılır, geri açılınca silinir, zaten "Done" ise değişmez.
+   Eski bitmiş kayıtlara tarih uydurulmaz. ---- */
+const durumYaz = (kayit, status) => {
+  const { completedAt, ...k } = kayit;
+  const zaman = status !== "Done" ? undefined : kayit.status === "Done" ? completedAt : Date.now();
+  return zaman ? { ...k, status, completedAt: zaman } : { ...k, status };
+};
+const bitisKoru = k => k.completedAt && k.status === "Done" ? { completedAt: k.completedAt } : {};
+
 /* ---- Durum senkronu: tek gerçek kaynak = task.status / subTask.status ---- */
 const syncFlags = t => ({
   ...t,
   isTotallyDone: t.status === "Done",
   subTasks: (t.subTasks || []).map(s => ({ ...s, isCompleted: s.status === "Done" }))
 });
-const normalizeTask = t => syncFlags({
+const normalizeTask = t => syncFlags(sadeGorev(t));
+const sadeGorev = t => ({
   id: t.id || uid("task"),
   title: t.title || "Adsız görev",
   category: t.category || DEFAULT_CATS[0].name,
@@ -252,11 +260,11 @@ const normalizeTask = t => syncFlags({
   status: t.isTotallyDone ? "Done" : (STATUSES.includes(t.status) ? t.status : "Not Started"),
   due: t.due || "",
   createdAt: t.createdAt || Date.now(),
-  subTasks: (t.subTasks || []).map(s => ({
-    id: s.id || uid("sub"),
-    title: s.title || "",
-    status: STATUSES.includes(s.status) ? s.status : (s.isCompleted ? "Done" : "Not Started")
-  }))
+  ...bitisKoru({ completedAt: t.completedAt, status: t.isTotallyDone ? "Done" : t.status }),
+  subTasks: (t.subTasks || []).map(s => {
+    const status = STATUSES.includes(s.status) ? s.status : (s.isCompleted ? "Done" : "Not Started");
+    return { id: s.id || uid("sub"), title: s.title || "", status, ...bitisKoru({ completedAt: s.completedAt, status }) };
+  })
 });
 // Alt adımlardan ana göreve yukarı doğru durum türetimi
 const rollUp = t => {
@@ -267,13 +275,13 @@ const rollUp = t => {
     else if (st === "Done") st = "In Progress";
     else if (st === "Not Started" && subs.some(s => s.status !== "Not Started")) st = "In Progress";
   }
-  return syncFlags({ ...t, status: st });
+  return syncFlags(durumYaz(t, st));
 };
 // Ana görevden alt adımlara aşağı doğru yayılım
 const setTaskStatus = (t, status) =>
-  syncFlags({ ...t, status, subTasks: status === "Done" ? t.subTasks.map(s => ({ ...s, status: "Done" })) : t.subTasks });
+  syncFlags(durumYaz({ ...t, subTasks: status === "Done" ? t.subTasks.map(s => durumYaz(s, "Done")) : t.subTasks }, status));
 const setSubStatus = (t, subId, status) =>
-  rollUp({ ...t, subTasks: t.subTasks.map(s => s.id === subId ? { ...s, status } : s) });
+  rollUp({ ...t, subTasks: t.subTasks.map(s => s.id === subId ? durumYaz(s, status) : s) });
 
 /* ---- Görev değişikliğini plan satırlarına yansıtma ----
    Yalnızca durumu gerçekten değişen adımın ya da ana görevin satırları güncellenir;
@@ -303,7 +311,7 @@ const yenidenTuret = (gorevler, plan, hedefler) => {
     if (!hedef || hedef.status !== "Done") return t;
     const biten = satirlar.some(i => i.taskId === t.id && (i.subTaskId || null) === (h.subTaskId || null) && i.status === "Done");
     const durum = biten ? "In Progress" : "Not Started";
-    return h.subTaskId ? setSubStatus(t, h.subTaskId, durum) : syncFlags({ ...t, status: durum });
+    return h.subTaskId ? setSubStatus(t, h.subTaskId, durum) : syncFlags(durumYaz(t, durum));
   }, g));
 };
 
@@ -347,7 +355,8 @@ const I = {
   check:"M20 6L9 17l-5-5",
   flame:"M12 2s4 4 4 8a4 4 0 01-8 0c0-1.5.6-2.6 1.2-3.4C9.8 10.2 12 11 12 13M12 22a7 7 0 007-7c0-5-7-13-7-13S5 10 5 15a7 7 0 007 7z",
   user:"M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z",
-  grid:"M4 4h7v7H4V4zm9 0h7v7h-7V4zM4 13h7v7H4v-7zm9 0h7v7h-7v-7z"
+  grid:"M4 4h7v7H4V4zm9 0h7v7h-7V4zM4 13h7v7H4v-7zm9 0h7v7h-7v-7z",
+  chart:"M4 20V10m6 10V4m6 16v-7m4 7H3"
 };
 const Ic = ({ d, c = "w-4 h-4", s = 2 }) => (
   <svg className={c} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={s} strokeLinecap="round" strokeLinejoin="round">
@@ -580,7 +589,7 @@ function App() {
   };
 
   const addTask = (data) => {
-    const t = normalizeTask({ ...data, id: uid("task"), createdAt: Date.now() });
+    const t = normalizeTask({ ...data, id: uid("task"), createdAt: Date.now(), completedAt: data.status === "Done" ? Date.now() : undefined });
     setTasks(ts => [t, ...ts]);
     toast("Görev eklendi");
     return t;
@@ -793,7 +802,7 @@ function App() {
         if (e.key.toLowerCase() === "t") setWeekStart(mondayOf(new Date()));
       }
       if (e.key.toLowerCase() === "n" && !sel) { e.preventDefault(); setShowNew(true); }
-      if (["1","2","3","4"].includes(e.key)) setView(["weekly","tasks","habits","settings"][+e.key - 1]);
+      if (["1","2","3","4","5"].includes(e.key)) setView(["weekly","tasks","habits","progress","settings"][+e.key - 1]);
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
@@ -941,6 +950,7 @@ function App() {
             <NavBtn id="weekly"   icon={I.cal}    label="Haftalık Program" />
             <NavBtn id="tasks"    icon={I.target} label="Tüm Görevler" />
             <NavBtn id="habits"   icon={I.leaf}   label="Alışkanlıklar" />
+            <NavBtn id="progress" icon={I.chart}  label="Gelişim" />
             <NavBtn id="settings" icon={I.gear}   label="Ayarlar" />
           </nav>
         </div>
@@ -955,6 +965,7 @@ function App() {
             <NavBtn id="weekly"   icon={I.cal}    label="Haftalık Program" />
             <NavBtn id="tasks"    icon={I.target} label="Tüm Görevler" />
             <NavBtn id="habits"   icon={I.leaf}   label="Alışkanlıklar" />
+            <NavBtn id="progress" icon={I.chart}  label="Gelişim" />
             <NavBtn id="settings" icon={I.gear}   label="Ayarlar" />
           </div>
         )}
@@ -1247,6 +1258,9 @@ function App() {
           <HabitsView {...{ habits, setHabits, logs, setLogs, habitId, setHabitId, month, setMonth, ask, toast }} />
         )}
 
+        {/* ============================= GELİŞİM ============================= */}
+        {view === "progress" && <GelisimView {...{ tasks, plan, cats, habits, logs }} />}
+
         {/* ============================= AYARLAR ============================= */}
         {view === "settings" && (
           <div className="h-full overflow-y-auto scroll-thin p-4 md:p-8">
@@ -1293,7 +1307,7 @@ function App() {
                 <h3 className="font-extrabold t-main mb-3">Klavye kısayolları</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-[12.5px] font-semibold t-muted">
                   {[["← / →", "Haftalar arası geçiş"], ["T", "Bu haftaya dön"], ["N", "Yeni görev"], ["Esc", "Pencereyi kapat"],
-                    ["1 – 4", "Sekmeler arası geçiş"], ["Sağ tık", "Plan kartına not ekle"]].map(([k, v]) => (
+                    ["1 – 5", "Sekmeler arası geçiş"], ["Sağ tık", "Plan kartına not ekle"]].map(([k, v]) => (
                     <div key={k} className="flex items-center justify-between gap-3 py-1.5 border-b bd">
                       <span>{v}</span>
                       <kbd className="chip" style={{ background: "var(--surface-3)", color: "var(--text-2)" }}>{k}</kbd>
@@ -1861,6 +1875,244 @@ function HabitsView({ habits, setHabits, logs, setLogs, habitId, setHabitId, mon
             </div>
           </div>
         )}
+      </div>
+    </div>
+  );
+}
+
+/* =======================================================================
+   10b · GELİŞİM SAYFASI  (hesaplar js/stats.js içinde)
+   ======================================================================= */
+const kisaGun = k => { const d = parseKey(k); return `${d.getDate()} ${MONTHS3[d.getMonth()]}`; };
+const yuzdeYaz = v => v == null ? "—" : "%" + v;
+
+// Fare, dokunma ve klavye ile aynı bilgiyi grafiğin altındaki satırda gösterir
+const izle = (metin, sec) => ({
+  tabIndex: 0, "aria-label": metin,
+  onPointerEnter: () => sec(metin), onClick: () => sec(metin), onFocus: () => sec(metin)
+});
+
+function Grafik({ baslik, aciklama, bos, children }) {
+  return (
+    <section className="card p-4 md:p-5 mb-4">
+      <h2 className="text-[15px] font-extrabold t-main">{baslik}</h2>
+      {aciklama && <p className="text-[11.5px] font-semibold t-muted mt-0.5 mb-3">{aciklama}</p>}
+      {bos ? <p className="text-[12.5px] font-semibold t-muted text-center py-7 px-3 mt-3 rounded-xl" style={{ border: "1px dashed var(--border-2)" }}>{bos}</p> : children}
+    </section>
+  );
+}
+const Bilgi = ({ metin }) => (
+  <p aria-live="polite" className="text-[12px] font-bold t-sec surface-2 border bd rounded-lg px-3 py-2 mt-3" data-bilgi>
+    {metin || "Değerleri görmek için üzerine gel ya da dokun."}
+  </p>
+);
+const Lejant = () => (
+  <div className="flex gap-4 text-[11px] font-bold t-muted mb-2">
+    <span className="inline-flex items-center gap-1.5"><i className="lj planli" /> Planlanan</span>
+    <span className="inline-flex items-center gap-1.5"><i className="lj biten" /> Biten</span>
+  </div>
+);
+
+function HaftalikGrafik({ haftalar }) {
+  const kutu = useRef(null);
+  const [en, setEn] = useState(600);
+  const [bilgi, setBilgi] = useState("");
+  useEffect(() => {
+    const olc = () => kutu.current && setEn(Math.max(220, kutu.current.clientWidth));
+    olc();
+    window.addEventListener("resize", olc);
+    return () => window.removeEventListener("resize", olc);
+  }, []);
+  const sirada = Math.max(4, Math.min(12, Math.floor(en / 48)));           // bir satıra sığan hafta
+  const satirlar = [];
+  for (let i = haftalar.length; i > 0; i -= sirada) satirlar.unshift(haftalar.slice(Math.max(0, i - sirada), i));
+  const enCok = Math.max(1, ...haftalar.map(h => h.planlanan));
+  const gen = en / sirada, Y = 96, UST = 18;
+  return (
+    <div ref={kutu}>
+      <Lejant />
+      {satirlar.map((grup, r) => (
+        <svg key={r} width="100%" height={Y + UST + 20} viewBox={`0 0 ${en} ${Y + UST + 20}`} className="block mb-1">
+          <line x1="0" x2={en} y1={Y + UST + .5} y2={Y + UST + .5} style={{ stroke: "var(--border-2)" }} />
+          {grup.map((h, i) => {
+            const x = i * gen, bw = Math.min(14, gen / 2 - 5), orta = x + gen / 2;
+            const p = h.planlanan / enCok * Y, b = h.biten / enCok * Y;
+            const metin = `${kisaGun(h.bas)} haftası: ${h.planlanan} planlanan, ${h.biten} biten` + (h.oran == null ? "" : `, tamamlama %${h.oran}`);
+            return (
+              <g key={h.bas} className="isaret" {...izle(metin, setBilgi)}>
+                <rect x={x} y="0" width={gen} height={Y + UST + 20} fill="transparent" />
+                <rect x={orta - bw - 1} y={UST + Y - p} width={bw} height={p} rx="3" style={{ fill: "var(--accent-soft)", stroke: "var(--accent)", strokeWidth: 1.25 }} />
+                <rect x={orta + 1} y={UST + Y - b} width={bw} height={b} rx="3" style={{ fill: "var(--accent)" }} />
+                <text x={orta} y={UST + Y - Math.max(p, b) - 5} textAnchor="middle" className="g-deger">{h.oran == null ? "" : "%" + h.oran}</text>
+                <text x={orta} y={Y + UST + 14} textAnchor="middle" className="g-etiket">{kisaGun(h.bas)}</text>
+              </g>
+            );
+          })}
+        </svg>
+      ))}
+      <Bilgi metin={bilgi} />
+      <details className="mt-2">
+        <summary className="text-[11.5px] font-bold t-muted cursor-pointer">Tablo olarak göster</summary>
+        <table className="g-tablo mt-2">
+          <thead><tr><th>Hafta</th><th>Planlanan</th><th>Biten</th><th>Oran</th></tr></thead>
+          <tbody>{haftalar.map(h => <tr key={h.bas}><td>{kisaGun(h.bas)}</td><td>{h.planlanan}</td><td>{h.biten}</td><td>{yuzdeYaz(h.oran)}</td></tr>)}</tbody>
+        </table>
+      </details>
+    </div>
+  );
+}
+
+function KategoriGrafik({ liste }) {
+  const [bilgi, setBilgi] = useState("");
+  const enDk = Math.max(1, ...liste.map(k => k.planlananDakika));
+  const enAdet = Math.max(1, ...liste.map(k => k.planlananAdet));
+  return (
+    <div>
+      <Lejant />
+      <div className="flex flex-col gap-3">
+        {liste.map(k => {
+          const sureli = k.planlananDakika > 0;
+          const p = sureli ? k.planlananDakika / enDk : k.planlananAdet / enAdet;
+          const b = sureli ? k.bitenDakika / enDk : k.bitenAdet / enAdet;
+          const yazi = sureli ? `${fmtDur(k.bitenDakika)} / ${fmtDur(k.planlananDakika)}` : `${k.bitenAdet} / ${k.planlananAdet} satır (süre girilmemiş)`;
+          const metin = `${k.ad}: tamamlanan ${sureli ? fmtDur(k.bitenDakika) : k.bitenAdet + " satır"}, planlanan ${sureli ? fmtDur(k.planlananDakika) : k.planlananAdet + " satır"} (${k.bitenAdet}/${k.planlananAdet} satır bitti)`;
+          return (
+            <div key={k.ad} className="isaret cursor-pointer" {...izle(metin, setBilgi)}>
+              <div className="flex items-baseline justify-between gap-2 mb-1">
+                <span className="text-[12px] font-extrabold t-main truncate">{k.ad}</span>
+                <span className="text-[11px] font-bold t-muted tabular-nums text-right">{yazi}</span>
+              </div>
+              <svg width="100%" height="20" className="block">
+                <rect x="1" y="1" height="8" rx="3" width={`${p * 99}%`} style={{ fill: "var(--accent-soft)", stroke: "var(--accent)", strokeWidth: 1.25 }} />
+                <rect x="1" y="12" height="8" rx="3" width={`${b * 99}%`} style={{ fill: "var(--accent)" }} />
+              </svg>
+            </div>
+          );
+        })}
+      </div>
+      <Bilgi metin={bilgi} />
+    </div>
+  );
+}
+
+function IsiHaritasi({ gunler }) {
+  const [bilgi, setBilgi] = useState("");
+  const haftalar = [];
+  gunler.forEach((g, i) => { if (i % 7 === 0) haftalar.push([]); haftalar[haftalar.length - 1].push(g); });
+  const bloklar = [];                                                        // 13 haftalık bloklar: telefona sığar
+  for (let i = haftalar.length; i > 0; i -= 13) bloklar.unshift(haftalar.slice(Math.max(0, i - 13), i));
+  const duzey = n => n === 0 ? 0 : n === 1 ? 1 : n === 2 ? 2 : n <= 4 ? 3 : 4;
+  const H = 22, SOL = 24;
+  return (
+    <div>
+      <div className="flex flex-wrap gap-x-6 gap-y-3">
+        {bloklar.map((blok, b) => {
+          const W = SOL + blok.length * H;
+          return (
+            <svg key={b} viewBox={`0 0 ${W} ${16 + 7 * H}`} style={{ width: W, maxWidth: "100%" }} className="block">
+              {["Pzt", "", "Çar", "", "Cum", "", "Paz"].map((d, i) => <text key={i} x="0" y={16 + i * H + 14} className="g-etiket">{d}</text>)}
+              {blok.map((hafta, x) => (
+                <React.Fragment key={hafta[0].key}>
+                  {(x === 0 || parseKey(hafta[0].key).getDate() <= 7) && <text x={SOL + x * H} y="10" className="g-etiket">{MONTHS3[parseKey(hafta[0].key).getMonth()]}</text>}
+                  {hafta.map((g, y) => {
+                    const d = duzey(g.sayi), metin = `${longDate(g.key)}: ${g.sayi} satır bitti`;
+                    return (
+                      <g key={g.key} className="isaret" data-gun={g.key} {...izle(metin, setBilgi)}>
+                        <rect x={SOL + x * H} y={16 + y * H} width={H - 3} height={H - 3} rx="4" className={"isi isi-" + d} />
+                        {g.sayi > 0 && <text x={SOL + x * H + (H - 3) / 2} y={16 + y * H + 13.5} textAnchor="middle" className={"isi-yazi" + (d > 2 ? " koyu" : "")}>{g.sayi}</text>}
+                      </g>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
+            </svg>
+          );
+        })}
+      </div>
+      <Bilgi metin={bilgi} />
+    </div>
+  );
+}
+
+function GelisimView({ tasks, plan, cats, habits, logs }) {
+  const [aralik, setAralik] = useState(4);
+  const [kategori, setKategori] = useState("Hepsi");
+  const secili = kategori === "Hepsi" || cats.some(c => c.name === kategori) ? kategori : "Hepsi";
+  const bugun = iso(new Date());
+  const girdi = { tasks, plan, bugun, aralik, kategori: secili };
+  const o = FlowStats.ozet(girdi);
+  const haftalar = FlowStats.haftalik(girdi);
+  const kategoriler = FlowStats.kategoriDagilimi(girdi);
+  const gunler = FlowStats.gunluk(girdi);
+  const aliskanlik = FlowStats.aliskanliklar({ habits, logs, bugun, aralik });
+  const aralikAdi = aralik === "tumu" ? "tüm zamanlar" : `son ${aralik} hafta`;
+  const veriYok = haftalar.every(h => !h.planlanan);
+  const bosMesaj = "Bu aralıkta plan satırı yok. Haftalık Program'da bir güne görev ekle; günler geçtikçe grafik dolar.";
+
+  const kart = (ad, deger, alt) => (
+    <div className="card p-4" data-ozet={ad}>
+      <div className="text-[10px] font-black uppercase tracking-widest t-faint">{ad}</div>
+      <div className="text-2xl font-black t-main mt-1">{deger}</div>
+      <div className="text-[11px] font-semibold t-muted mt-1">{alt}</div>
+    </div>
+  );
+
+  return (
+    <div className="h-full overflow-y-auto scroll-thin p-4 md:p-8">
+      <div className="max-w-4xl mx-auto">
+        <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
+          <h1 className="text-[28px] md:text-[34px] font-black tracking-tight title-gradient leading-none">Gelişim</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="seg">
+              {[[4, "4 hafta"], [12, "12 hafta"], ["tumu", "Tümü"]].map(([v, l]) => (
+                <button key={v} className={aralik === v ? "on" : ""} aria-pressed={aralik === v} onClick={() => setAralik(v)}>{l}</button>
+              ))}
+            </div>
+            <select aria-label="Kategori filtresi" value={secili} onChange={e => setKategori(e.target.value)} className="select" style={{ width: 170 }}>
+              <option value="Hepsi">Tüm kategoriler</option>
+              {cats.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
+            </select>
+          </div>
+        </header>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-2">
+          {kart("Bu hafta", yuzdeYaz(o.buHafta.oran),
+            o.buHafta.toplam === 0 ? "Bugüne kadar plan satırı yok" :
+            `${o.buHafta.biten}/${o.buHafta.toplam} satır · ` + (o.fark == null ? "geçen hafta veri yok" :
+              o.fark === 0 ? "geçen haftayla aynı" : `${o.fark > 0 ? "▲" : "▼"} ${Math.abs(o.fark)} puan ${o.fark > 0 ? "yukarıda" : "aşağıda"}`))}
+          {kart("Tamamlanan süre", fmtDur(o.tamamlananDakika), aralikAdi)}
+          {kart("Biten görev", o.bitenGorev, aralikAdi)}
+          {kart("Geciken görev", o.geciken, "teslim tarihi geçmiş, açık")}
+        </div>
+        <p className="text-[11px] font-semibold t-faint mb-4">
+          Oran bugüne kadarki satırlardan hesaplanır; geçen haftayla aynı güne kadar karşılaştırılır.
+          {o.tarihiBilinmeyen > 0 && ` ${o.tarihiBilinmeyen} bitmiş görevin bitiş tarihi bilinmediği için zaman hesaplarına katılmadı.`}
+        </p>
+
+        <Grafik baslik="Haftalık gelişim" aciklama={`Hafta başına plan satırları ve tamamlama yüzdesi · ${aralikAdi}`} bos={veriYok && bosMesaj}>
+          <HaftalikGrafik haftalar={haftalar} />
+        </Grafik>
+        <Grafik baslik="Kategori dağılımı" aciklama={`Kategori başına tamamlanan / planlanan süre · ${aralikAdi}`} bos={!kategoriler.length && bosMesaj}>
+          <KategoriGrafik liste={kategoriler} />
+        </Grafik>
+        <Grafik baslik="Günlük etkinlik" aciklama="Her karedeki sayı, o gün biten plan satırı" bos={!gunler.some(g => g.sayi) && "Henüz biten satır yok. Haftalık Program'da bir satırı “Bitti” işaretle; kare burada dolar."}>
+          <IsiHaritasi gunler={gunler} />
+        </Grafik>
+        <Grafik baslik="Alışkanlıklar" aciklama={`İlk kayıttan itibaren başarı oranı ve güncel seri · ${aralikAdi}`} bos={!aliskanlik.length && "Henüz alışkanlık yok. Alışkanlıklar sekmesinden bir tane ekle."}>
+          <div className="flex flex-col gap-3">
+            {aliskanlik.map(a => (
+              <div key={a.id} data-aliskanlik={a.id}>
+                <div className="flex items-baseline justify-between gap-2 mb-1">
+                  <span className="text-[12px] font-extrabold t-main truncate">{a.title}</span>
+                  <span className="text-[11px] font-bold t-muted tabular-nums text-right">
+                    {a.oran == null ? "Takvimde günleri işaretle" : `%${a.oran} (${a.basari}/${a.gun} gün) · seri ${a.seri}`}
+                  </span>
+                </div>
+                <div className="bar"><i style={{ width: (a.oran || 0) + "%" }} /></div>
+              </div>
+            ))}
+          </div>
+        </Grafik>
       </div>
     </div>
   );

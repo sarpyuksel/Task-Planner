@@ -310,6 +310,25 @@ html.dark input[type="time"], html.dark input[type="date"] { color-scheme: dark;
     animation: slide-up .25s cubic-bezier(.16, 1, .3, 1) forwards;
 }
 
+/* ---------------------------------- Gelişim grafikleri ------------------ */
+.g-etiket { fill: var(--muted); font-size: 9.5px; font-weight: 700; }
+.g-deger  { fill: var(--text-2); font-size: 10px; font-weight: 800; }
+.isaret   { cursor: pointer; outline: none; }
+.isaret:hover, .isaret:focus-visible { filter: brightness(1.15); }
+g.isaret:focus-visible > rect { stroke: var(--text); stroke-width: 1.5; }
+.lj { display: inline-block; width: 10px; height: 10px; border-radius: 3px; border: 1.5px solid var(--accent); }
+.lj.planli { background: var(--accent-soft); }
+.lj.biten  { background: var(--accent); }
+.isi-0 { fill: var(--surface-3); }
+.isi-1 { fill: color-mix(in srgb, var(--ok) 25%, var(--surface)); }
+.isi-2 { fill: color-mix(in srgb, var(--ok) 45%, var(--surface)); }
+.isi-3 { fill: color-mix(in srgb, var(--ok) 80%, var(--surface)); }
+.isi-4 { fill: var(--ok); }
+.isi-yazi { fill: var(--text); font-size: 9.5px; font-weight: 800; }
+.isi-yazi.koyu { fill: var(--surface); }
+.g-tablo { width: 100%; font-size: 11.5px; font-weight: 600; color: var(--text-2); border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.g-tablo th, .g-tablo td { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid var(--border); }
+
 /* =========================================================================
    PDF / YAZDIRMA — A4 YATAY, SAYFAYI TAM DOLDURAN HAFTALIK TABLO
    Ekranda #print-sheet gizlidir; yazdırırken yalnızca o görünür.
