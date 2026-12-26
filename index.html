@@ -3,6 +3,9 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="theme-color" content="#4f46e5">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
 <title>Flow · Görev & Haftalık Planlayıcı</title>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🗓️</text></svg>">
 <link rel="stylesheet" href="style.css">
@@ -36,6 +39,14 @@
 <script src="js/classify.js"></script>
 <script src="js/ai.js"></script>
 <script src="js/print.js"></script>
+<script src="js/firebase-config.js"></script>
+<script src="js/sync-core.js"></script>
+<script src="js/sync.js"></script>
+<script>
+  // Çevrimdışı açılış ve ana ekrana ekleme için; ağ varken her zaman yeni sürüm iner (sw.js)
+  if ("serviceWorker" in navigator && window.isSecureContext && location.protocol !== "file:")
+    window.addEventListener("load", function () { navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(function () {}); });
+</script>
 
 <script>
   // Beyaz ekran yerine hatayı ekranda göster
@@ -196,9 +207,9 @@ const loadLS = (k, yoksa, gecerli, bozuksa = yoksa) => {
 const UYGULAMA_ANAHTARLARI = [
   "flow_name","flow_theme","flow_cats","flow_tasks","flow_plan","flow_habits","flow_logs","flow_ai","flow_print",
   "notion_categories","notion_tasks","notion_weekly_plan","notion_habits","notion_habit_logs","notion_theme",
-  "task_current_user","task_users"
+  "task_current_user","task_users", FlowSync.ANAHTAR
 ];
-const uygulamaAnahtarlari = () => Object.keys(localStorage).filter(k => UYGULAMA_ANAHTARLARI.includes(k) || k.startsWith("flow_bozuk_"));
+const uygulamaAnahtarlari = () => Object.keys(localStorage).filter(k => UYGULAMA_ANAHTARLARI.includes(k) || k.startsWith("flow_bozuk_") || k.startsWith(FlowSync.YEDEK));
 const sifirla = () => uygulamaAnahtarlari().forEach(k => localStorage.removeItem(k));
 
 const dosyaIndir = (ad, metin) => {
@@ -209,7 +220,7 @@ const dosyaIndir = (ad, metin) => {
 };
 const hamYedekIndir = () => {
   const veri = {};
-  uygulamaAnahtarlari().filter(k => k !== "flow_ai").forEach(k => { veri[k] = localStorage.getItem(k); });   // anahtar yedeğe girmez
+  uygulamaAnahtarlari().filter(k => k !== "flow_ai" && k !== FlowSync.ANAHTAR).forEach(k => { veri[k] = localStorage.getItem(k); });   // anahtar yedeğe girmez
   dosyaIndir(`flow-ham-yedek-${iso(new Date())}.json`, JSON.stringify(veri, null, 2));
 };
 
@@ -231,6 +242,9 @@ const syncFlags = t => ({
   subTasks: (t.subTasks || []).map(s => ({ ...s, isCompleted: s.status === "Done" }))
 });
 const normalizeTask = t => syncFlags(sadeGorev(t));
+// Buluttan gelen görev: yalnızca eksik alanlar tamamlanır. Değerler düzeltilmez, yoksa cihazlar birbirinin yazdığını değiştirir.
+const buluttanGorev = t => syncFlags({ title: "", category: "", details: "", priority: "Orta", status: "Not Started", due: "", createdAt: 0, ...t,
+  subTasks: t.subTasks.map(s => ({ title: "", status: "Not Started", ...s })) });
 const sadeGorev = t => ({
   id: t.id || uid("task"),
   title: t.title || "Adsız görev",
@@ -509,13 +523,46 @@ function App() {
   const fileRef = useRef(null);
 
   /* ---------- kalıcılık ---------- */
+  // Başka pencereden alınan veri geri yazılmaz; yoksa o pencerenin daha yeni kaydını ezebilir
+  const disaridan = useRef(new WeakSet());
+  const veriYaz = (k, v) => { if (!disaridan.current.has(v)) yazLS(k, JSON.stringify(v)); };
   useEffect(() => { if (name) yazLS("flow_name", name); }, [name]);
-  useEffect(() => { yazLS("flow_cats", JSON.stringify(cats)); }, [cats]);
-  useEffect(() => { yazLS("flow_tasks", JSON.stringify(tasks)); }, [tasks]);
-  useEffect(() => { yazLS("flow_plan", JSON.stringify(plan)); }, [plan]);
-  useEffect(() => { yazLS("flow_habits", JSON.stringify(habits)); }, [habits]);
-  useEffect(() => { yazLS("flow_logs", JSON.stringify(logs)); }, [logs]);
+  useEffect(() => { veriYaz("flow_cats", cats); }, [cats]);
+  useEffect(() => { veriYaz("flow_tasks", tasks); }, [tasks]);
+  useEffect(() => { veriYaz("flow_plan", plan); }, [plan]);
+  useEffect(() => { veriYaz("flow_habits", habits); }, [habits]);
+  useEffect(() => { veriYaz("flow_logs", logs); }, [logs]);
   useEffect(() => { yazLS("flow_print", JSON.stringify(baskiSecim)); }, [baskiSecim]);
+
+  /* ---------- cihazlar arası senkron (js/sync.js) ---------- */
+  const [senkron, setSenkron] = useState({ kurulu: !!window.FLOW_FIREBASE, acik: false, durum: null, secim: null });
+  const veriRef = useRef(null);
+  veriRef.current = { cats, tasks, plan, habits, logs };
+  const veriKur = v => { veriRef.current = v; setCats(v.cats); setTasks(v.tasks); setPlan(v.plan); setHabits(v.habits); setLogs(v.logs); };
+  const yedekVerisi = (v = veriRef.current) => ({ v: 2, name, ...v });
+  const yedekRef = useRef(null); yedekRef.current = yedekVerisi;
+  const [motor] = useState(() => FlowSync.motor({
+    ayar: window.FLOW_FIREBASE, varsayilanKats: DEFAULT_CATS, uid, normalize: buluttanGorev,
+    oku: () => veriRef.current,
+    depodanOku: () => {                                      // aynı tarayıcıdaki başka pencerenin yazdığı son hâl
+      try {
+        const al = k => JSON.parse(localStorage.getItem(k));
+        const v = { cats: al("flow_cats"), tasks: al("flow_tasks"), plan: al("flow_plan"), habits: al("flow_habits"), logs: al("flow_logs") };
+        return !DEPO_UYARILARI.length && nesneListesi(v.cats) && gorevListesi(v.tasks) && planSozlugu(v.plan) && nesneListesi(v.habits) && nesne(v.logs) ? v : null;
+      } catch (e) { return null; }
+    },
+    benimse: (k, metin) => {
+      let v; try { v = JSON.parse(metin); } catch (e) { return; }
+      const alan = k.slice(5);
+      if (!{ cats: nesneListesi, tasks: gorevListesi, plan: planSozlugu, habits: nesneListesi, logs: nesne }[alan](v)) return;
+      disaridan.current.add(v);
+      ReactDOM.flushSync(() => { veriRef.current = { ...veriRef.current, [alan]: v }; ({ cats: setCats, tasks: setTasks, plan: setPlan, habits: setHabits, logs: setLogs })[alan](v); });
+    },
+    uygula: v => ReactDOM.flushSync(() => veriKur(v)),       // ekrandaki işlevler hep güncel veriyi görsün
+    yedekVerisi: v => yedekRef.current(v), yeniDurum: setSenkron
+  }));
+  useEffect(() => { motor.yerelDegisti(veriRef.current); }, [cats, tasks, plan, habits, logs]);   // kalıcılıktan sonra çalışır
+  useEffect(() => { motor.baslat(); }, []);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
     yazLS("flow_theme", dark ? "dark" : "light");
@@ -874,7 +921,7 @@ function App() {
   useEffect(() => {
     const h = (e) => {
       const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName);
-      const pencere = planFor || showNew || noteFor || confirm || katPencere || duzenle;
+      const pencere = planFor || showNew || noteFor || confirm || katPencere || duzenle || senkron.secim;
       if (e.key === "Escape") { setCopying(null); if (!pencere) setSelId(null); }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
       if (pencere) return;
@@ -888,12 +935,45 @@ function App() {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [view, planFor, showNew, noteFor, confirm, sel, katPencere, duzenle]);
+  }, [view, planFor, showNew, noteFor, confirm, sel, katPencere, duzenle, senkron.secim]);
+
+  // Telefonda günler alt alta: ilk açılışta bugün görünür olsun
+  useEffect(() => {
+    if (!name || view !== "weekly" || window.innerWidth >= 640) return;
+    const bugun = document.querySelector(".day-col.today");
+    if (bugun) bugun.scrollIntoView({ block: "start" });
+  }, [!name]);
 
   /* ---------- yedekleme ---------- */
   const exportData = () => {
-    dosyaIndir(`flow-yedek-${iso(new Date())}.json`, JSON.stringify({ v: 2, name, cats, tasks, plan, habits, logs }, null, 2));
+    dosyaIndir(`flow-yedek-${iso(new Date())}.json`, JSON.stringify(yedekVerisi(), null, 2));
     toast("Yedek indirildi");
+  };
+  // Yedekteki bölümleri mevcut verinin yerine koyar
+  const yedekUygula = (d) => ReactDOM.flushSync(() => {
+    const v = { ...veriRef.current };
+    if (d.cats || d.categories) v.cats = d.cats || d.categories;
+    if (d.tasks) v.tasks = d.tasks.map(normalizeTask);
+    if (d.habits) v.habits = d.habits;
+    if (d.logs || d.habitLogs) v.logs = d.logs || d.habitLogs;
+    const wp = d.plan || d.weeklyPlan;
+    if (wp) {
+      if (DAYS.some(x => x in wp)) {                         // eski biçim
+        const mon = mondayOf(new Date()), n = {};
+        DAYS.forEach((dn, i) => { if (wp[dn] && wp[dn].length) n[iso(addDays(mon, i))] = wp[dn].map(({ status, ...r }) => r); });
+        v.plan = n;
+      } else v.plan = wp;
+    }
+    veriKur(v);
+    toast("Yedek yüklendi 🚀");
+  });
+  // Senkron açıkken yedek yüklemek buluttaki ve diğer cihazlardaki veriyi de değiştirir: önce sorulur
+  const yedekYukle = (d) => {
+    if (!senkron.acik) return yedekUygula(d);
+    ask("Buluttaki veri de değişsin mi?", "Senkron açık. Bu yedek yalnızca bu cihazdaki değil, BULUTTAKİ ve bağlı DİĞER CİHAZLARDAKİ verinin de yerine geçer; yedekte olmayan kayıtlar oralardan da silinir.\n\nŞimdiki hâlin yerel yedeği otomatik alınır.", () => {
+      if (!FlowSync.yedekAl("Yedek yüklenmeden önce", yedekVerisi())) return toast("Yerel yedek alınamadı, işlem yapılmadı");
+      yedekUygula(d);
+    }, { danger: true, yes: "Her yerde değiştir" });
   };
   const importData = (e) => {
     const f = e.target.files[0]; if (!f) return;
@@ -905,19 +985,7 @@ function App() {
         const uygun = (v, f) => v == null || f(v);
         if (!uygun(d.cats || d.categories, nesneListesi) || !uygun(d.tasks, gorevListesi) || !uygun(d.habits, nesneListesi) ||
             !uygun(d.logs || d.habitLogs, nesne) || !uygun(d.plan || d.weeklyPlan, planSozlugu)) throw new Error("biçim");
-        if (d.cats || d.categories) setCats(d.cats || d.categories);
-        if (d.tasks) setTasks(d.tasks.map(normalizeTask));
-        if (d.habits) setHabits(d.habits);
-        if (d.logs || d.habitLogs) setLogs(d.logs || d.habitLogs);
-        const wp = d.plan || d.weeklyPlan;
-        if (wp) {
-          if (DAYS.some(x => x in wp)) {                       // eski biçim
-            const mon = mondayOf(new Date()), n = {};
-            DAYS.forEach((dn, i) => { if (wp[dn] && wp[dn].length) n[iso(addDays(mon, i))] = wp[dn].map(({ status, ...r }) => r); });
-            setPlan(n);
-          } else setPlan(wp);
-        }
-        toast("Yedek yüklendi 🚀");
+        yedekYukle(d);
       } catch (err) { toast("Dosya okunamadı"); }
       e.target.value = "";
     };
@@ -970,7 +1038,7 @@ function App() {
           <input autoFocus required value={nameDraft} onChange={e => setNameDraft(e.target.value)}
                  placeholder="Ad Soyad" className="input text-center mb-3" />
           <button type="submit" className="btn btn-primary w-full py-3">Başla</button>
-          <p className="text-[11px] t-faint font-semibold mt-5">Tüm veriler yalnızca bu tarayıcıda saklanır.</p>
+          <p className="text-[11px] t-faint font-semibold mt-5">Sen senkronu açmadıkça veriler yalnızca bu tarayıcıda saklanır.</p>
         </form>
       </div>
     );
@@ -1013,6 +1081,7 @@ function App() {
 
         {/* mobil menü */}
         <div className="md:hidden flex items-center gap-2">
+          <SenkronDurumu senkron={senkron} onClick={() => { setView("settings"); setMobileNav(false); }} />
           <button className="icon-btn" onClick={() => setDark(!dark)}><Ic d={dark ? I.sun : I.moon} /></button>
           <button className="btn btn-sm" onClick={() => setMobileNav(v => !v)}><Ic d={I.grid} c="w-4 h-4" /> Menü</button>
         </div>
@@ -1027,6 +1096,7 @@ function App() {
         )}
 
         <div className="hidden md:flex flex-col gap-2">
+          <SenkronDurumu senkron={senkron} onClick={() => setView("settings")} />
           <button className="btn w-full justify-between" onClick={() => setDark(!dark)}>
             <span className="flex items-center gap-2"><Ic d={dark ? I.sun : I.moon} /> {dark ? "Aydınlık" : "Karanlık"}</span>
             <span className="text-[10px] t-faint font-bold">tema</span>
@@ -1329,7 +1399,7 @@ function App() {
           <div className="h-full overflow-y-auto scroll-thin p-4 md:p-8">
             <div className="max-w-4xl mx-auto">
               <h1 className="text-[28px] md:text-[34px] font-black tracking-tight title-gradient leading-none">Ayarlar</h1>
-              <p className="text-[13px] font-bold t-muted mt-2 mb-7">Veriler tarayıcının localStorage'ında tutulur. Düzenli yedek almayı unutma.</p>
+              <p className="text-[13px] font-bold t-muted mt-2 mb-7">Veriler bu tarayıcıda tutulur{senkron.acik ? " ve bulutla eşitlenir" : ""}. Düzenli yedek almayı unutma.</p>
 
               <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
                 {[["Görev", tasks.length], ["Plan satırı", Object.values(plan).reduce((a, v) => a + v.length, 0)],
@@ -1366,6 +1436,8 @@ function App() {
                 </div>
               </div>
 
+              <SenkronKarti senkron={senkron} motor={motor} ask={ask} onYedek={yedekYukle} />
+
               <AiAyarlari ai={ai} setAi={setAi} />
 
               <div className="card p-6 mt-4">
@@ -1384,10 +1456,16 @@ function App() {
               <div className="card p-6 mt-4" style={{ borderColor: "var(--danger)" }}>
                 <h3 className="font-extrabold mb-1" style={{ color: "var(--danger)" }}>Tüm verileri sil</h3>
                 <p className="text-xs font-medium t-muted mb-4">Görevler, planlar, alışkanlıklar ve isim dâhil her şey silinir. Geri alınamaz.</p>
-                <button className="btn btn-danger" onClick={() => ask("Her şey silinsin mi?", "Bu işlem geri alınamaz. Önce yedek almanı öneririm.", () => {
-                  sifirla();
-                  location.reload();
-                }, { danger: true, yes: "Evet, sil" })}>Verileri sıfırla</button>
+                <button className="btn btn-danger" onClick={() => senkron.acik
+                  ? ask("Buluttaki veri de silinsin mi?", "Senkron açık. Görevler, planlar, alışkanlıklar ve kategoriler yalnızca bu cihazdan değil, BULUTTAN ve bağlı DİĞER CİHAZLARDAN da silinir. Geri alınamaz; önce JSON yedeği indir.\n\nYalnızca bu cihazı temizlemek istiyorsan önce senkrondan çıkış yap.", async () => {
+                      toast("Buluttan siliniyor…");
+                      try { await motor.buluttanSil(); } catch (e) { return toast("Buluttan silme tamamlanamadı. Verilerin bu cihazda duruyor ve buluta geri yazılacak."); }
+                      sifirla(); location.reload();
+                    }, { danger: true, yes: "Her yerden sil" })
+                  : ask("Her şey silinsin mi?", "Bu işlem geri alınamaz. Önce yedek almanı öneririm.", () => {
+                      motor.unut(); sifirla();
+                      location.reload();
+                    }, { danger: true, yes: "Evet, sil" })}>Verileri sıfırla</button>
               </div>
             </div>
           </div>
@@ -1428,6 +1506,8 @@ function App() {
 
         {noteFor && <NoteModal item={noteFor.item} onClose={() => setNoteFor(null)}
                                onSave={txt => { patchItem(noteFor.key, noteFor.item.id, { note: txt.trim() }); setNoteFor(null); }} />}
+
+        {senkron.secim && <SenkronSecimi secim={senkron.secim} onSec={motor.secimYap} />}
 
         <Confirm data={confirm} onClose={() => setConfirm(null)} />
 
@@ -1566,10 +1646,10 @@ function TaskPanel({ task, cats, plan, oneriModeli, onClose, onPatch, onAddSub, 
                       <button className="icon-btn danger" style={{ width: 24, height: 24 }} title="Programdan çıkar"
                               onClick={() => onUnschedule(k, item.id)}><Ic d={I.x} c="w-3.5 h-3.5" /></button>
                     </div>
-                    <div className="flex items-center gap-2">
-                      <input type="time" value={a} onChange={e => setT(e.target.value, b)} className="input py-1.5 text-xs" />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <input type="time" value={a} onChange={e => setT(e.target.value, b)} className="input py-1.5 text-xs flex-1 min-w-[110px]" />
                       <span className="t-faint text-xs font-bold">–</span>
-                      <input type="time" value={b} onChange={e => setT(a, e.target.value)} className="input py-1.5 text-xs" />
+                      <input type="time" value={b} onChange={e => setT(a, e.target.value)} className="input py-1.5 text-xs flex-1 min-w-[110px]" />
                       {item.time && <button className="btn btn-sm btn-ghost shrink-0" onClick={() => onTime(k, item.id, "")}>Sıfırla</button>}
                     </div>
                   </div>
@@ -2430,6 +2510,116 @@ function AiAyarlari({ ai, setAi }) {
       </form>
       {durum && <p role="status" className="text-[12.5px] font-bold mt-3" style={{ color: durum.tamam ? "var(--ok)" : "var(--danger)" }}>{durum.tamam ? "✓ " : "✕ "}{durum.metin}</p>}
     </div>
+  );
+}
+
+/* =======================================================================
+   10d · CİHAZLAR ARASI SENKRON
+   ======================================================================= */
+const SENKRON_DURUM = {
+  senkron:     { ad: "Senkron",     renk: "var(--ok)" },
+  gonderiliyor:{ ad: "Gönderiliyor", renk: "var(--accent)" },
+  cevrimdisi:  { ad: "Çevrimdışı",  renk: "var(--warn)" },
+  hata:        { ad: "Hata",        renk: "var(--danger)" }
+};
+function SenkronDurumu({ senkron, onClick }) {
+  const d = SENKRON_DURUM[senkron.durum];
+  if (!senkron.acik || !d) return null;
+  return (
+    <button type="button" className="btn btn-sm" data-senkron={senkron.durum} title={senkron.hata || "Senkron ayarları"} onClick={onClick}>
+      <i className="inline-block rounded-full" style={{ width: 8, height: 8, background: d.renk }} /> <span aria-live="polite">{d.ad}</span>
+    </button>
+  );
+}
+
+function SenkronKarti({ senkron, motor, ask, onYedek }) {
+  const [adim, setAdim] = useState(false);
+  useEffect(() => { if (senkron.acik) setAdim(false); }, [senkron.acik]);     // çıkıştan sonra kart baştan başlasın
+  const yedekler = FlowSync.yedekler();
+  const d = SENKRON_DURUM[senkron.durum];
+  const tarih = ms => new Date(ms).toLocaleString("tr-TR", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  return (
+    <div className="card p-6 mt-4" data-kart="senkron">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+        <h3 className="font-extrabold t-main">Cihazlar arası senkron (isteğe bağlı)</h3>
+        {senkron.acik && d && <span className="chip" style={{ background: "var(--surface-3)", color: d.renk }}>{d.ad}</span>}
+      </div>
+      <p className="text-xs font-medium t-muted mb-4 leading-relaxed">
+        Açarsan görevlerin, planın, kategorilerin ve alışkanlıkların kendi Firebase alanında saklanır ve aynı Google hesabıyla açtığın cihazlarda eşitlenir.
+        Adın, tema, PDF seçenekleri ve Gemini anahtarın gönderilmez. Açmazsan her şey yalnızca bu tarayıcıda kalır.
+      </p>
+
+      {!senkron.kurulu && <p className="text-[12.5px] font-bold t-muted">Bu sitede henüz kurulmadı. Kurulum adımları README dosyasında.</p>}
+
+      {senkron.kurulu && !senkron.acik && (!adim
+        ? <button className="btn btn-primary" onClick={() => { setAdim(true); motor.hazirla(); }}>Senkronu aç</button>
+        : <div className="flex flex-wrap gap-2">
+            <button className="btn btn-primary" disabled={senkron.sdk !== "hazir" || senkron.mesgul} onClick={motor.giris}
+                    style={senkron.sdk !== "hazir" || senkron.mesgul ? { opacity: .6 } : null}>
+              {senkron.mesgul ? "Bekleniyor…" : senkron.sdk === "yukleniyor" ? "Hazırlanıyor…" : "Google ile giriş yap"}
+            </button>
+            {senkron.sdk === "yok" && <button className="btn" onClick={motor.hazirla}>Yeniden dene</button>}
+            <button className="btn btn-ghost" disabled={senkron.mesgul} onClick={() => setAdim(false)}>Vazgeç</button>
+          </div>)}
+
+      {senkron.acik && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-[12.5px] font-bold t-sec break-all mr-auto">{senkron.eposta}
+            {senkron.sonEsitleme > 0 && <span className="block text-[11px] font-semibold t-faint">Son eşitleme: {tarih(senkron.sonEsitleme)}</span>}
+          </span>
+          {senkron.durum === "hata" && <button className="btn" onClick={motor.yenidenDene}>Yeniden dene</button>}
+          {senkron.durum === "hata" && <button className="btn btn-primary" onClick={motor.giris}>Google ile giriş yap</button>}
+          <button className="btn" onClick={() => ask("Senkrondan çıkılsın mı?", "Bu cihazdaki veriler silinmez, yalnızca eşitleme durur. Aynı hesapla yeniden girince kaldığı yerden sürer.", motor.cikis, { yes: "Çıkış yap" })}>Çıkış yap</button>
+        </div>
+      )}
+      {senkron.hata && <p role="status" className="text-[12.5px] font-bold mt-3" style={{ color: "var(--danger)" }}>✕ {senkron.hata}</p>}
+      {senkron.reddedilenUid && <p className="text-[12px] font-semibold t-sec mt-1 break-all">Bu hesabın kimliği (UID): <b>{senkron.reddedilenUid}</b></p>}
+
+      {yedekler.length > 0 && (
+        <details className="mt-4">
+          <summary className="text-[12px] font-bold t-muted cursor-pointer">Otomatik yerel yedekler ({yedekler.length})</summary>
+          <div className="flex flex-col gap-2 mt-2">
+            {yedekler.map(y => (
+              <div key={y.anahtar} className="surface-2 border bd rounded-xl p-2.5 flex flex-wrap items-center gap-2" data-yedek>
+                <span className="text-[12px] font-bold t-sec flex-1 min-w-[150px]">{y.etiket}<span className="block text-[11px] font-semibold t-faint">{tarih(y.zaman)} · {(y.veri.tasks || []).length} görev</span></span>
+                <button className="btn btn-sm" onClick={() => dosyaIndir(`flow-otomatik-yedek-${iso(new Date(y.zaman))}.json`, JSON.stringify(y.veri, null, 2))}>İndir</button>
+                <button className="btn btn-sm" onClick={() => senkron.acik ? onYedek(y.veri)
+                  : ask("Bu yedeğe dönülsün mü?", "Bu cihazdaki şimdiki veri, yedektekiyle değişir.", () => onYedek(y.veri), { yes: "Geri dön" })}>Bu yedeğe dön</button>
+              </div>
+            ))}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+// İlk bağlanmada iki tarafta da veri varsa; kapatmak hiçbir şeyi değiştirmez
+function SenkronSecimi({ secim, onSec }) {
+  const vazgec = useCallback(() => onSec(null), [onSec]);
+  const say = s => `${s.gorev} görev, ${s.satir} plan satırı, ${s.aliskanlik} alışkanlık`;
+  const Sec = ({ tur, baslik, metin, birincil }) => (
+    <button type="button" className="surface-2 border bd rounded-xl p-3.5 text-left w-full" style={birincil ? { borderColor: "var(--accent)" } : null} onClick={() => onSec(tur)}>
+      <span className="block text-[13.5px] font-extrabold t-main">{baslik}</span>
+      <span className="block text-[12px] font-medium t-muted mt-1 leading-relaxed">{metin}</span>
+    </button>
+  );
+  return (
+    <Modal onClose={vazgec} width="520px">
+      <div className="p-6 overflow-y-auto scroll-thin" role="dialog" aria-label="İlk eşitleme">
+        <h3 className="text-base font-extrabold t-main">{secim.bulutBos ? "Bu cihazdaki veri ne olsun?" : "Hem bulutta hem bu cihazda veri var"}</h3>
+        {secim.baskaHesap && <p className="text-[12.5px] font-bold mt-2" style={{ color: "var(--warn)" }}>
+          Dikkat: bu cihazdaki veri başka bir hesapla eşitlenmişti{secim.eskiHesap ? ` (${secim.eskiHesap})` : ""}. Şimdi giren hesap: {secim.eposta}.</p>}
+        <p className="text-[12.5px] font-semibold t-sec mt-2 mb-4 leading-relaxed">Bulut: {say(secim.bulut)}<br />Bu cihaz: {say(secim.yerel)}</p>
+        <div className="flex flex-col gap-2">
+          {!secim.bulutBos && <Sec tur="birlestir" birincil={!secim.baskaHesap} baslik={"Birleştir" + (secim.baskaHesap ? "" : " (önerilen)")} metin="İki taraftaki kayıtlar da kalır. Aynı kayıt iki yerde farklıysa buluttaki geçerli olur." />}
+          <Sec tur="bulut" baslik={secim.bulutBos ? "Boş başla" : "Buluttakini kullan"} metin="Bu cihazdaki veri, buluttakiyle değişir." />
+          <Sec tur="cihaz" baslik={secim.bulutBos ? "Bu hesaba yükle" : "Bu cihazdakini kullan"} metin={secim.bulutBos ? "Bu cihazdaki veri yeni hesabın bulutuna yüklenir." : "Buluttaki veri, bu cihazdakiyle değişir; bağlı diğer cihazlar da buna uyar."} />
+        </div>
+        <p className="text-[11.5px] font-semibold t-faint mt-3">Seçiminden önce değişecek verinin yedeği bu tarayıcıya alınır; Ayarlar'dan geri dönebilirsin.</p>
+        <div className="flex justify-end mt-4"><button className="btn" onClick={vazgec}>Vazgeç</button></div>
+      </div>
+    </Modal>
   );
 }
 
