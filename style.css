@@ -245,7 +245,7 @@ html.dark input[type="time"], html.dark input[type="date"] { color-scheme: dark;
 
 /* ---------------------------------- Haftalık kolon ---------------------- */
 .day-col {
-    display: flex; flex-direction: column;
+    display: flex; flex-direction: column; container-type: inline-size;
     background: color-mix(in srgb, var(--surface) 55%, transparent);
     border: 1px solid var(--border); border-radius: 18px; padding: .5rem;
     transition: background .2s ease, border-color .2s ease;
@@ -256,6 +256,14 @@ html.dark input[type="time"], html.dark input[type="date"] { color-scheme: dark;
 
 .day-head { display: flex; align-items: center; justify-content: space-between; gap: .4rem; padding: .5rem .6rem; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); }
 
+.day-tools { display: flex; align-items: center; gap: .125rem; flex: none; margin-left: auto; }
+/* Dar kolonda sayaç ve düğmeler tarihin yanına sığmaz; alt satıra iner */
+@container (max-width: 195px) {
+    .day-head  { flex-direction: column; align-items: stretch; gap: .2rem; }
+    .day-tools { width: 100%; justify-content: flex-end; }
+    .day-tools .chip { margin-right: auto; }
+}
+
 .w-card {
     position: relative; background: var(--surface);
     border: 1px solid var(--border); border-left: 3px solid var(--prio, var(--border-2));
@@ -265,6 +273,22 @@ html.dark input[type="time"], html.dark input[type="date"] { color-scheme: dark;
 .w-card:hover { transform: translateY(-2px); box-shadow: var(--shadow); }
 .w-card.done { opacity: .55; }
 .w-card.dragging { opacity: .35; }
+.w-tools { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: .125rem; margin-left: auto; }
+/* Fareyle: düğmeler yer kaplamaz, kartın alt kenarına binen şeritte açılır. Şerit
+   alttaki kartın onay kutusuna değmeyecek kadar iner. Dokunmatikte hep görünür. */
+@media (hover: hover) and (min-width: 768px) {
+    .w-tools {
+        position: absolute; right: -1px; top: calc(100% - 7px); max-width: calc(100% + 4px);
+        flex-wrap: nowrap; gap: 0; border-radius: 9px;
+        background: var(--surface); border: 1px solid var(--border-2); box-shadow: var(--shadow);
+        opacity: 0; pointer-events: none; transition: opacity .15s ease;
+    }
+    .w-tools .icon-btn { flex: 0 1 24px; min-width: 0; height: 22px !important; }
+    .w-card:hover { z-index: 5; opacity: 1; }
+    .w-card:hover .w-tools { opacity: 1; pointer-events: auto; }
+    .w-card:has(:focus-visible) { z-index: 6; opacity: 1; }
+    .w-card:has(:focus-visible) .w-tools { opacity: 1; pointer-events: auto; }
+}
 .w-card.copying { border-color: var(--accent); box-shadow: 0 0 0 3px var(--ring); }
 
 .add-slot {

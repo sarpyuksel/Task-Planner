@@ -1124,7 +1124,7 @@ function App() {
                             <span className="text-[11px] font-bold t-faint">{MONTHS3[d.getMonth()]}</span>
                           </div>
                         </div>
-                        <div className="flex items-center gap-0.5 shrink-0">
+                        <div className="day-tools">
                           {rows.length > 0 && (
                             <span className="chip mr-0.5 tabular-nums" style={{ background: "var(--surface-3)", color: "var(--muted)" }}>{done}/{rows.length}</span>
                           )}
@@ -1152,7 +1152,7 @@ function App() {
                               onDragEnd={endDrag}
                               onClick={() => setSelId(r.task.id)}
                               onContextMenu={e => { e.preventDefault(); setNoteFor({ key, item }); }}
-                              className={"w-card group" + (done ? " done" : "") + (copying && copying.item.id === item.id ? " copying" : "")}
+                              className={"w-card" + (done ? " done" : "") + (copying && copying.item.id === item.id ? " copying" : "")}
                               style={{ "--prio": P_STYLE[r.task.priority].c }}>
 
                               <div className="flex items-start gap-2">
@@ -1172,7 +1172,7 @@ function App() {
 
                               <div className="flex flex-wrap items-center justify-between gap-1 mt-2">
                                 <StatusPill value={r.status} onChange={v => setItemStatus(key, item.id, v)} />
-                                <div className="flex flex-wrap items-center justify-end ml-auto gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                                <div className="w-tools">
                                   <button className="icon-btn" style={{ width: 24, height: 24 }} title="Yukarı taşı" disabled={ri === 0}
                                           onClick={e => { e.stopPropagation(); moveItem(key, index, -1); }}><Ic d={I.up} c="w-3.5 h-3.5" /></button>
                                   <button className="icon-btn" style={{ width: 24, height: 24 }} title="Aşağı taşı" disabled={ri === rows.length - 1}
