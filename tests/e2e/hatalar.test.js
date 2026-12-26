@@ -122,3 +122,39 @@ test("7 · gece yarısını geçen saat süreye sayılır", async () => {
   await sayfa.waitForSelector("text=⏱ 2 sa planlı", { timeout: 4000 });
   assert.deepEqual(hatalar, []);
 });
+
+test("8 · kopyalamayı geri almak, arada yapılan düzenlemeyi silmez", async () => {
+  const { sayfa, hatalar } = await sayfaAc(o, temel({
+    flow_tasks: [gorev("t1", "Okuma", { status: "Done", completedAt: 1000, subTasks: [{ id: "s1", title: "Bölüm 1", status: "Done", completedAt: 900 }] })],
+    flow_plan: { [gun(-7)]: [satir("p1", "t1", { status: "Done" })] },
+  }));
+  await sayfa.getByRole("button", { name: "Önceki hafta", exact: true }).last().click();
+  await sayfa.getByRole("button", { name: "Kopyala", exact: true }).click();
+  await sayfa.locator(".w-card").first().getByText("Okuma").click();
+  await sayfa.locator("aside").last().locator("textarea").first().fill("arada yazılan açıklama");
+  await sayfa.getByPlaceholder("+ Yeni adım").fill("Arada eklenen adım");
+  await sayfa.keyboard.press("Enter");
+  await sayfa.locator(".toast", { hasText: "satır kopyalandı" }).getByRole("button", { name: "Geri al" }).click();
+  await sayfa.waitForTimeout(200);
+  const [t] = await oku(sayfa, "flow_tasks");
+  assert.equal(t.details, "arada yazılan açıklama");
+  assert.deepEqual(t.subTasks.map(s => s.title), ["Bölüm 1", "Arada eklenen adım"]);
+  assert.deepEqual([t.subTasks[0].status, t.subTasks[0].completedAt], ["Done", 900]);
+  assert.equal(((await oku(sayfa, "flow_plan"))[gun(0)] || []).length, 0);
+  assert.deepEqual(hatalar, []);
+});
+
+test("9 · bozuk kayıt yedeklenemezse üzerine yazılmaz ve uyarı doğruyu söyler", async () => {
+  const bozuk = '[{"id":"t1","title":"yarım';
+  const { sayfa, baglam } = await sayfaAc(o, temel({ flow_tasks: bozuk }));
+  await baglam.addInitScript(bozuk => {
+    localStorage.setItem("flow_tasks", bozuk);
+    const yaz = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) { if (k.startsWith("flow_bozuk_")) throw new DOMException("dolu", "QuotaExceededError"); return yaz.call(this, k, v); };
+  }, bozuk);
+  await sayfa.reload();
+  const uyari = await sayfa.locator('[role="alert"]').innerText();
+  assert.match(uyari, /yedeklenemedi/);
+  assert.doesNotMatch(uyari, /yedeklendi/);
+  assert.equal(await sayfa.evaluate(() => localStorage.getItem("flow_tasks")), bozuk);
+});

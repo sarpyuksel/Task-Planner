@@ -184,8 +184,9 @@ const loadLS = (k, yoksa, gecerli, bozuksa = yoksa) => {
     if (ham) {
       try { localStorage.setItem(`flow_bozuk_${k}_${Date.now()}`, ham); }
       catch (e2) { KILITLI.add(k); }
-      uyar(`“${k}” kaydı okunamadı. Ham metin ayrı bir anahtara yedeklendi; yedeği indirip saklamanı öneririm.`);
-      if (KILITLI.has(k)) uyar(`“${k}” yedeklenemediği için üzerine yazılmayacak.`);
+      uyar(KILITLI.has(k)
+        ? `“${k}” kaydı okunamadı ve yedeklenemedi (depolama dolu olabilir). Üzerine yazılmayacak, bu bölümde yaptığın değişiklikler de kaydedilmeyecek. Ham verinin yedeğini şimdi indir.`
+        : `“${k}” kaydı okunamadı. Ham metin ayrı bir anahtara yedeklendi; yedeği indirip saklamanı öneririm.`);
     }
     return bozuksa;
   }
@@ -293,6 +294,15 @@ const yenidenTuret = (gorevler, plan, hedefler) => {
     return h.subTaskId ? setSubStatus(t, h.subTaskId, durum) : syncFlags(durumYaz(t, durum));
   }, g));
 };
+
+// Yalnızca durumları eski haline döndürür; arada yapılan diğer düzenlemeler (başlık, açıklama, yeni adım) kalır
+const durumlariGeriAl = (t, eski) => rollUp({
+  ...t, status: eski.status, completedAt: eski.completedAt,
+  subTasks: t.subTasks.map(s => {
+    const o = eski.subTasks.find(x => x.id === s.id);
+    return o ? { ...s, status: o.status, completedAt: o.completedAt } : s;
+  })
+});
 
 // Silinen satırları eski sıralarına geri koyar (zaten duruyorsa dokunmaz)
 const satirlariGeriKoy = (p, satirlar) => {
@@ -785,7 +795,7 @@ function App() {
     return () => {                                     // geri al
       const ids = new Set(yeni.map(x => x.item.id));
       setPlan(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.filter(i => !ids.has(i.id))])));
-      setTasks(ts => ts.map(t => degisen.find(d => d.id === t.id) || t));
+      setTasks(ts => ts.map(t => { const eski = degisen.find(d => d.id === t.id); return eski ? durumlariGeriAl(t, eski) : t; }));
     };
   };
   const copyPrevWeek = () => {
