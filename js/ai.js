@@ -8,26 +8,36 @@
   "use strict";
 
   const UC_NOKTA = "https://generativelanguage.googleapis.com/v1beta/interactions";
-  const VARSAYILAN_MODEL = "gemini-3.5-flash-lite";      // Aralık 2026: kararlı, ücretsiz katmanda
+  // 26 Aralık 2026'da doğrulandı: ikisi de kararlı ve ücretsiz katmanda (ai.google.dev/gemini-api/docs/pricing)
+  const MODELLER = [
+    { id: "gemini-3.5-flash-lite", ad: "Gemini 3.5 Flash-Lite", aciklama: "hızlı, varsayılan" },
+    { id: "gemini-3.8-flash", ad: "Gemini 3.8 Flash", aciklama: "daha güçlü" },
+  ];
+  const VARSAYILAN_MODEL = MODELLER[0].id;
   const GRUP = 20, EN_COK_YENI = 3, SURE = 25000;
   const HICBIRI = "YOK";
 
   const MESAJ = {
     anahtar: "API anahtarı geçersiz ya da yetkisiz. Ayarlar'dan kontrol et.",
     kota: "Gemini kotası doldu (429). Biraz sonra yeniden dene.",
-    model: "Model bulunamadı ya da kapatılmış. Ayarlar'dan model adını güncelle.",
+    model: "Model bulunamadı ya da kapatılmış. Ayarlar'dan başka bir model seç.",
+    ucretli: "Bu model ücretsiz anahtarla kullanılamıyor; faturalandırması açık bir API anahtarı ister. Ayarlar'dan Gemini 3.5 Flash-Lite ya da 3.8 Flash seçebilirsin.",
     zaman: "Gemini zamanında yanıt vermedi.",
     cevrimdisi: "Gemini'ye ulaşılamadı. İnternet bağlantını kontrol et.",
     yanit: "Gemini'nin yanıtı anlaşılamadı.",
     sunucu: "Gemini şu an hata veriyor. Biraz sonra yeniden dene.",
     istek: "Gemini isteği reddetti.",
   };
-  const hata = tur => Object.assign(new Error(MESAJ[tur]), { tur });
+  const UCRET_IPUCU = " Seçtiğin model ücretsiz katmanda olmayabilir; ücretli modeller faturalandırması açık bir API anahtarı ister.";
+  const hata = (tur, ek = "") => Object.assign(new Error(MESAJ[tur] + ek), { tur });
 
   function turBul(durum, govde) {
     const h = ((Array.isArray(govde) ? govde[0] : govde) || {}).error || {};
     const iz = JSON.stringify(h);
-    if (durum === 401 || durum === 403 || /API_KEY_INVALID|API key not valid|"authentication"/.test(iz)) return "anahtar";
+    if (/API_KEY_INVALID|API key not valid/.test(iz)) return "anahtar";
+    // Google bu durumu tek bir kodla belgelemiyor: faturalandırma ön koşulu ya da sıfır ücretsiz kota
+    if (durum === 402 || (durum === 429 ? /limit: 0(?![.\d])/ : /failed_precondition|billing/i).test(iz)) return "ucretli";
+    if (durum === 401 || durum === 403 || /"authentication"/.test(iz)) return "anahtar";
     if (durum === 429) return "kota";
     if (durum === 404 || /model_not_found/.test(iz)) return "model";
     return durum >= 500 ? "sunucu" : "istek";
@@ -129,7 +139,12 @@
     } finally {
       clearTimeout(sayac);
     }
-    if (!yanit.ok) throw hata(turBul(yanit.status, veri));
+    if (!yanit.ok) {
+      const tur = turBul(yanit.status, veri);
+      // Listede olmayan modelde 403/429'un sebebi ücretli model olabilir
+      const belki = [403, 429].includes(yanit.status) && tur !== "ucretli" && !MODELLER.some(m => m.id === govde.model);
+      throw hata(tur, belki ? UCRET_IPUCU : "");
+    }
     if (!veri) throw hata("yanit");
     return veri;
   }
@@ -157,7 +172,7 @@
     govde: { model: model || VARSAYILAN_MODEL, input: "Yalnızca \"tamam\" yaz.", store: false },
   });
 
-  const api = { UC_NOKTA, VARSAYILAN_MODEL, MESAJ, turBul, istekGovdesi, yanitCoz, siniflandir, sina };
+  const api = { UC_NOKTA, MODELLER, VARSAYILAN_MODEL, MESAJ, turBul, istekGovdesi, yanitCoz, siniflandir, sina };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else kok.FlowAI = api;
 })(typeof window !== "undefined" ? window : this);

@@ -186,3 +186,36 @@ for (const [ad, durum, govde, mesaj] of [
     assert.ok(!hatalar.join(" ").includes(ANAHTAR));
   });
 }
+
+test("Gemini modeli listeden seçilir; kayıtlı özel ad korunur, ücretli model hatası anlaşılır", async () => {
+  const ayar = async ek => { const r = await sayfaAc(o, depo(ek)); await r.sayfa.keyboard.press("5"); return r; };
+  const kaydet = s => s.getByRole("button", { name: "Kaydet", exact: true }).click();
+  const kayitli = s => s.evaluate(() => JSON.parse(localStorage.getItem("flow_ai")).model);
+
+  const { sayfa: s1, hatalar: h1 } = await ayar({ flow_ai: { anahtar: ANAHTAR, model: "" } });
+  const liste = s1.getByLabel("Model", { exact: true });
+  assert.equal(await liste.inputValue(), "gemini-3.5-flash-lite");
+  assert.equal(await s1.getByLabel("Model adı").count(), 0);
+  await s1.getByText("Google AI Pro aboneliği API kullanımını doğrudan kapsamaz").waitFor();
+  const istekler = await sahteGemini(s1, 200, cevap({}));
+  await liste.selectOption("gemini-3.8-flash");
+  await kaydet(s1);
+  assert.equal(await kayitli(s1), "gemini-3.8-flash");
+  await s1.getByRole("button", { name: "Bağlantıyı test et" }).click();
+  await s1.getByText("Bağlantı çalışıyor").waitFor();
+  assert.equal(JSON.parse(istekler[0].govde).model, "gemini-3.8-flash");
+  await liste.selectOption("diger");                                      // ad boşken kaydedilmez, denenmez
+  await kaydet(s1);
+  assert.equal(await kayitli(s1), "gemini-3.8-flash");
+  assert.equal(await s1.getByRole("button", { name: "Bağlantıyı test et" }).isDisabled(), true);
+  assert.deepEqual(h1, []);
+
+  const { sayfa: s2 } = await ayar({ flow_ai: { anahtar: ANAHTAR, model: "gemini-3.1-pro-preview" } });
+  assert.equal(await s2.getByLabel("Model", { exact: true }).inputValue(), "diger");
+  assert.equal(await s2.getByLabel("Model adı").inputValue(), "gemini-3.1-pro-preview");
+  await kaydet(s2);
+  assert.equal(await kayitli(s2), "gemini-3.1-pro-preview");
+  await sahteGemini(s2, 429, { error: { code: "quota_exceeded", message: "free_tier_requests, limit: 0" } });
+  await s2.getByRole("button", { name: "Bağlantıyı test et" }).click();
+  await s2.getByText(/ücretsiz anahtarla kullanılamıyor; faturalandırması açık/).waitFor();
+});

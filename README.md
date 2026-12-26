@@ -38,7 +38,7 @@ Uygulamayı hemen test etmek için: **[Live Demo: Task Planner](https://sarpyuks
 - Gemini yalnızca **Ayarlar**'dan kendi anahtarını girersen kullanılır. Gönderilenler: **görev başlıkları, alt adım başlıkları, kategori adları ve kategori açıklamaları**. Görev açıklamaları, günlük notlar ve adın gönderilmez. Yazarken istek gitmez; yalnızca “Akıllı düzenle” ve “Bağlantıyı test et” istek gönderir.
 - **Ücretsiz katmanda Google, gönderilen içeriği ürünlerini geliştirmek için kullanabilir.** ([Fiyatlandırma](https://ai.google.dev/gemini-api/docs/pricing))
 - Anahtar yalnızca bu tarayıcıdaki `flow_ai` kaydında durur; JSON yedeğine girmez, `x-goog-api-key` başlığıyla gönderilir. Aynı adresteki (`sarpyuksel.github.io`) başka sayfalar da tarayıcı depolamasını okuyabilir; anahtarı yalnızca Gemini API ile sınırlaman önerilir.
-- Varsayılan model `gemini-3.5-flash-lite`; model adı Ayarlar'dan değiştirilebilir.
+- Model Ayarlar'dan seçilir: Gemini 3.5 Flash-Lite (varsayılan), Gemini 3.8 Flash ya da elle yazılan başka bir ad. İlk ikisi ücretsiz katmanda çalışır; Pro sınıfı modeller faturalandırması açık bir API anahtarı ister ve Google AI Pro aboneliği API kullanımını doğrudan kapsamaz.
 
 ## 🚀 Kurulum ve Çalıştırma
 

@@ -51,8 +51,22 @@ test("hata durumları Türkçe mesaja döner, anahtar sızmaz", async () => {
   await durum(sahte(429, { error: { code: "quota_exceeded" } }), "kota");
   await durum(sahte(404, { error: { code: "model_not_found" } }), "model");
   await durum(sahte(503, null), "sunucu");
+  await durum(sahte(400, { error: { code: "failed_precondition", message: "disabled billing" } }), "ucretli");
+  await durum(sahte(402, null), "ucretli");
+  await durum(sahte(429, { error: { message: "Quota exceeded for metric: free_tier_requests, limit: 0, model: x" } }), "ucretli");
+  await durum(sahte(429, { error: { message: "check your plan and billing details. limit: 20" } }), "kota");
   await durum(sahte(200, govde("{bozuk")), "yanit");
   await durum(sahte(200, {}), "yanit");
   await durum(async () => { throw new TypeError("Failed to fetch " + ANAHTAR); }, "cevrimdisi");
   await durum((u, o) => new Promise((_, red) => o.signal.addEventListener("abort", () => red(new Error("abort")))), "zaman", 20);
+});
+
+test("ücretli model ücretsiz anahtarla: mesaj faturalandırmayı söyler", async () => {
+  const mesaj = (model, durum, veri) => A.sina({ anahtar: ANAHTAR, model, fetchFn: sahte(durum, veri) }).then(() => assert.fail("hata bekleniyordu"), e => e.message);
+  const sifirKota = { error: { code: "quota_exceeded", message: "free_tier limit: 0" } };
+  assert.match(await mesaj("gemini-3.1-pro-preview", 429, sifirKota), /faturalandırması açık bir API anahtarı/);
+  // Sebep yanıttan anlaşılmıyorsa: listedeki modelde yalın mesaj, özel modelde ipucu
+  assert.match(await mesaj("gemini-3.1-pro-preview", 429, { error: { code: "quota_exceeded" } }), /kotası doldu.*ücretsiz katmanda olmayabilir/);
+  assert.match(await mesaj("gemini-3.1-pro-preview", 403, { error: { code: "permission_denied" } }), /ücretsiz katmanda olmayabilir/);
+  for (const m of A.MODELLER) assert.equal(await mesaj(m.id, 429, { error: { code: "quota_exceeded" } }), A.MESAJ.kota);
 });
