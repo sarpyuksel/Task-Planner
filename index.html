@@ -30,7 +30,12 @@
 <body>
 
 <div id="root"></div>
-<div id="print-sheet"></div>
+<div id="print-sheet" aria-hidden="true"></div>
+
+<script src="js/stats.js"></script>
+<script src="js/classify.js"></script>
+<script src="js/ai.js"></script>
+<script src="js/print.js"></script>
 
 <script>
   // Beyaz ekran yerine hatayı ekranda göster
@@ -135,48 +140,89 @@ const isoWeekNo = (d) => {
   const first = new Date(t.getFullYear(), 0, 4);
   return 1 + Math.round(((t - first) / 86400000 - 3 + ((first.getDay() + 6) % 7)) / 7);
 };
+const durationOf = FlowStats.durationOf;                                       // js/stats.js
 const minutesOf = (time) => {
   if (!time) return null;
   const m = /^(\d{1,2}):(\d{2})/.exec(time);
   return m ? (+m[1]) * 60 + (+m[2]) : null;
 };
-const durationOf = (time) => {
-  if (!time || !time.includes("-")) return 0;
-  const [a, b] = time.split("-").map(s => minutesOf(s.trim()));
-  return a == null || b == null ? 0 : Math.max(0, b - a);
-};
+
 const fmtDur = (mins) => {
   if (!mins) return "0 sa";
   const h = Math.floor(mins / 60), m = mins % 60;
   return (h ? h + " sa " : "") + (m ? m + " dk" : "") || "0 sa";
 };
-const loadLS = (k, fb) => { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; } catch (e) { return fb; } };
+/* ---- Depolama: bozuk kayıt üzerine yazılmadan önce yedeklenir, yazma hataları gösterilir ---- */
+const DEPO_UYARILARI = [];
+const KILITLI = new Set();               // yedeği alınamayan bozuk kayıtların üzerine yazılmaz
+let uyariDinleyici = null;
+const uyar = (metin) => {
+  if (DEPO_UYARILARI.includes(metin)) return;
+  DEPO_UYARILARI.push(metin);
+  if (uyariDinleyici) uyariDinleyici();
+};
+const yazLS = (k, v) => {
+  if (KILITLI.has(k)) return;
+  try { localStorage.setItem(k, v); }
+  catch (e) { uyar("Değişiklikler kaydedilemedi (tarayıcı depolaması dolu ya da kapalı olabilir). Sayfayı kapatmadan önce Ayarlar'dan JSON yedeği indir."); }
+};
+const nesne = v => !!v && typeof v === "object" && !Array.isArray(v);
+const nesneListesi = v => Array.isArray(v) && v.every(nesne);
+const gorevListesi = v => nesneListesi(v) && v.every(t => t.subTasks == null || nesneListesi(t.subTasks));
+const planSozlugu = v => nesne(v) && Object.values(v).every(nesneListesi);
+// `yoksa`: kayıt hiç yoksa dönen değer · `bozuksa`: okunamıyorsa dönen değer
+const loadLS = (k, yoksa, gecerli, bozuksa = yoksa) => {
+  let ham = null;
+  try {
+    ham = localStorage.getItem(k);
+    if (!ham) return yoksa;
+    const v = JSON.parse(ham);
+    if (v === null) return yoksa;
+    if (gecerli && !gecerli(v)) throw new Error("beklenmeyen biçim");
+    return v;
+  } catch (e) {
+    if (ham) {
+      try { localStorage.setItem(`flow_bozuk_${k}_${Date.now()}`, ham); }
+      catch (e2) { KILITLI.add(k); }
+      uyar(KILITLI.has(k)
+        ? `“${k}” kaydı okunamadı ve yedeklenemedi (depolama dolu olabilir). Üzerine yazılmayacak, bu bölümde yaptığın değişiklikler de kaydedilmeyecek. Ham verinin yedeğini şimdi indir.`
+        : `“${k}” kaydı okunamadı. Ham metin ayrı bir anahtara yedeklendi; yedeği indirip saklamanı öneririm.`);
+    }
+    return bozuksa;
+  }
+};
 
-/* ---- PDF ölçekleme: içerik azsa yazı büyür, çoksa sığacak kadar küçülür ----
-   A4 yatay, 8mm kenar boşluğu: sütun genişliği ~147px, başlık/altlık düşünce
-   sütunlara kalan yükseklik ~595px. En dolu günü sığdıran en büyük punto seçilir. */
-const PS_AVAIL = 595, PS_COLW = 147;
-// Üst sınır: dar sütunda okunaklılığı bozmayacak en büyük punto.
-// Alt sınır: bunun altına inmek yerine taşmaya izin verilir, yoksa çıktı okunmaz olur.
-const PS_SIZES = [15, 14, 13, 12, 11.5, 11, 10.5, 10, 9.5, 9, 8.5, 8, 7.5];
-const psDayHeight = (day, f) => {
-  const cpl = Math.max(8, Math.floor((PS_COLW - 0.9 * f - 6) / (0.52 * f)));   // satır başına karakter
-  const lines = (txt, cap) => Math.min(cap || 99, Math.max(1, Math.ceil((txt || "").length / cpl)));
-  let h = 1.2 * f + 0.6 * f + 2 + 0.8 * f;                                      // gün başlığı + gövde boşluğu
-  day.forEach(c => {
-    h += lines(c.title) * 1.3 * f                                               // başlık satırları
-       + (c.time ? 1.1 * f + 4 : 0)                                             // saat rozeti
-       + (c.parent ? lines(c.parent, 2) * f : 0)                                // üst görev adı
-       + (c.note ? lines(c.note) * 1.1 * f + 5 : 0)                             // yeşil not
-       + 0.6 * f + 7;                                                           // dolgu + kenarlık + aralık
-  });
-  return h;
+// Uygulamanın kullandığı bütün anahtarlar (aynı adresteki başka projelere dokunulmaz)
+const UYGULAMA_ANAHTARLARI = [
+  "flow_name","flow_theme","flow_cats","flow_tasks","flow_plan","flow_habits","flow_logs","flow_ai","flow_print",
+  "notion_categories","notion_tasks","notion_weekly_plan","notion_habits","notion_habit_logs","notion_theme",
+  "task_current_user","task_users"
+];
+const uygulamaAnahtarlari = () => Object.keys(localStorage).filter(k => UYGULAMA_ANAHTARLARI.includes(k) || k.startsWith("flow_bozuk_"));
+const sifirla = () => uygulamaAnahtarlari().forEach(k => localStorage.removeItem(k));
+
+const dosyaIndir = (ad, metin) => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([metin], { type: "application/json;charset=utf-8" }));
+  a.download = ad;
+  a.click(); URL.revokeObjectURL(a.href);
 };
-const psFontSize = (days) => {
-  const fit = f => Math.max(0, ...days.map(d => psDayHeight(d, f))) <= PS_AVAIL;
-  return PS_SIZES.find(fit) || PS_SIZES[PS_SIZES.length - 1];
+const hamYedekIndir = () => {
+  const veri = {};
+  uygulamaAnahtarlari().filter(k => k !== "flow_ai").forEach(k => { veri[k] = localStorage.getItem(k); });   // anahtar yedeğe girmez
+  dosyaIndir(`flow-ham-yedek-${iso(new Date())}.json`, JSON.stringify(veri, null, 2));
 };
+
 const trLower = s => (s || "").toLocaleLowerCase("tr-TR");
+
+/* ---- Bitiş zamanı: "Done" olunca yazılır, geri açılınca silinir, zaten "Done" ise değişmez.
+   Eski bitmiş kayıtlara tarih uydurulmaz. ---- */
+const durumYaz = (kayit, status) => {
+  const { completedAt, ...k } = kayit;
+  const zaman = status !== "Done" ? undefined : kayit.status === "Done" ? completedAt : Date.now();
+  return zaman ? { ...k, status, completedAt: zaman } : { ...k, status };
+};
+const bitisKoru = k => k.completedAt && k.status === "Done" ? { completedAt: k.completedAt } : {};
 
 /* ---- Durum senkronu: tek gerçek kaynak = task.status / subTask.status ---- */
 const syncFlags = t => ({
@@ -184,7 +230,8 @@ const syncFlags = t => ({
   isTotallyDone: t.status === "Done",
   subTasks: (t.subTasks || []).map(s => ({ ...s, isCompleted: s.status === "Done" }))
 });
-const normalizeTask = t => syncFlags({
+const normalizeTask = t => syncFlags(sadeGorev(t));
+const sadeGorev = t => ({
   id: t.id || uid("task"),
   title: t.title || "Adsız görev",
   category: t.category || DEFAULT_CATS[0].name,
@@ -193,11 +240,11 @@ const normalizeTask = t => syncFlags({
   status: t.isTotallyDone ? "Done" : (STATUSES.includes(t.status) ? t.status : "Not Started"),
   due: t.due || "",
   createdAt: t.createdAt || Date.now(),
-  subTasks: (t.subTasks || []).map(s => ({
-    id: s.id || uid("sub"),
-    title: s.title || "",
-    status: STATUSES.includes(s.status) ? s.status : (s.isCompleted ? "Done" : "Not Started")
-  }))
+  ...bitisKoru({ completedAt: t.completedAt, status: t.isTotallyDone ? "Done" : t.status }),
+  subTasks: (t.subTasks || []).map(s => {
+    const status = STATUSES.includes(s.status) ? s.status : (s.isCompleted ? "Done" : "Not Started");
+    return { id: s.id || uid("sub"), title: s.title || "", status, ...bitisKoru({ completedAt: s.completedAt, status }) };
+  })
 });
 // Alt adımlardan ana göreve yukarı doğru durum türetimi
 const rollUp = t => {
@@ -208,13 +255,68 @@ const rollUp = t => {
     else if (st === "Done") st = "In Progress";
     else if (st === "Not Started" && subs.some(s => s.status !== "Not Started")) st = "In Progress";
   }
-  return syncFlags({ ...t, status: st });
+  return syncFlags(durumYaz(t, st));
 };
 // Ana görevden alt adımlara aşağı doğru yayılım
 const setTaskStatus = (t, status) =>
-  syncFlags({ ...t, status, subTasks: status === "Done" ? t.subTasks.map(s => ({ ...s, status: "Done" })) : t.subTasks });
+  syncFlags(durumYaz({ ...t, subTasks: status === "Done" ? t.subTasks.map(s => durumYaz(s, "Done")) : t.subTasks }, status));
 const setSubStatus = (t, subId, status) =>
-  rollUp({ ...t, subTasks: t.subTasks.map(s => s.id === subId ? { ...s, status } : s) });
+  rollUp({ ...t, subTasks: t.subTasks.map(s => s.id === subId ? durumYaz(s, status) : s) });
+
+/* ---- Görev değişikliğini plan satırlarına yansıtma ----
+   Yalnızca durumu gerçekten değişen adımın ya da ana görevin satırları güncellenir;
+   böylece diğer günlerdeki "Bitti" işaretleri korunur. */
+const syncPlan = (p, cur, next) => {
+  const hepsiBitti = next.status === "Done" && cur.status !== "Done";
+  const degisen = new Set(next.subTasks.filter(s => {
+    const o = cur.subTasks.find(x => x.id === s.id);
+    return o && o.status !== s.status;
+  }).map(s => s.id));
+  const anaDegisti = next.status !== cur.status && next.subTasks.length === cur.subTasks.length;
+  if (!hepsiBitti && !degisen.size && !anaDegisti) return p;
+  return Object.fromEntries(Object.entries(p).map(([k, arr]) => [k, (arr || []).map(i => {
+    if (i.taskId !== next.id) return i;
+    const ilgili = hepsiBitti || (i.subTaskId ? degisen.has(i.subTaskId) : anaDegisti);
+    if (!ilgili) return i;
+    const s = i.subTaskId ? (next.subTasks.find(x => x.id === i.subTaskId) || {}).status : next.status;
+    return s ? { ...i, status: s } : i;
+  })]));
+};
+
+// Biten bir görevin/adımın satırı kopyalandıysa durumu bütün satırlarına bakarak yeniden hesapla
+const yenidenTuret = (gorevler, plan, hedefler) => {
+  const satirlar = Object.values(plan).flat();
+  return gorevler.map(g => hedefler.filter(h => h.taskId === g.id).reduce((t, h) => {
+    const hedef = h.subTaskId ? t.subTasks.find(s => s.id === h.subTaskId) : t;
+    if (!hedef || hedef.status !== "Done") return t;
+    const biten = satirlar.some(i => i.taskId === t.id && (i.subTaskId || null) === (h.subTaskId || null) && i.status === "Done");
+    const durum = biten ? "In Progress" : "Not Started";
+    return h.subTaskId ? setSubStatus(t, h.subTaskId, durum) : syncFlags(durumYaz(t, durum));
+  }, g));
+};
+
+// Yalnızca durumları eski haline döndürür; arada yapılan diğer düzenlemeler (başlık, açıklama, yeni adım) kalır
+const durumlariGeriAl = (t, eski) => rollUp({
+  ...t, status: eski.status, completedAt: eski.completedAt,
+  subTasks: t.subTasks.map(s => {
+    const o = eski.subTasks.find(x => x.id === s.id);
+    return o ? { ...s, status: o.status, completedAt: o.completedAt } : s;
+  })
+});
+
+// Silinen satırları eski sıralarına geri koyar (zaten duruyorsa dokunmaz)
+const satirlariGeriKoy = (p, satirlar) => {
+  const n = { ...p };
+  satirlar.forEach(({ key, index, item }) => {
+    const arr = [...(n[key] || [])];
+    if (arr.some(i => i.id === item.id)) return;
+    arr.splice(Math.min(index, arr.length), 0, item);
+    n[key] = arr;
+  });
+  return n;
+};
+const satirlariBul = (p, secim) => Object.entries(p).flatMap(([key, arr]) =>
+  (arr || []).map((item, index) => ({ key, index, item })).filter(x => secim(x.item, x.key)));
 
 /* =======================================================================
    3 · KÜÇÜK BİLEŞENLER
@@ -236,19 +338,54 @@ const I = {
   right:"M9 5l7 7-7 7",
   sort:"M3 6h18M6 12h12M10 18h4",
   down:"M12 5v14M19 12l-7 7-7-7",
+  asagi:"M6 9l6 6 6-6",
   up:"M12 19V5M5 12l7-7 7 7",
   sun:"M12 3v1m0 16v1m9-9h-1M4 12H3m15.4 6.4l-.7-.7M6.3 6.3l-.7-.7m12.8 0l-.7.7M6.3 17.7l-.7.7M16 12a4 4 0 11-8 0 4 4 0 018 0z",
   moon:"M21 12.8A9 9 0 1111.2 3a7 7 0 009.8 9.8z",
   check:"M20 6L9 17l-5-5",
   flame:"M12 2s4 4 4 8a4 4 0 01-8 0c0-1.5.6-2.6 1.2-3.4C9.8 10.2 12 11 12 13M12 22a7 7 0 007-7c0-5-7-13-7-13S5 10 5 15a7 7 0 007 7z",
   user:"M20 21v-2a4 4 0 00-4-4H8a4 4 0 00-4 4v2M12 11a4 4 0 100-8 4 4 0 000 8z",
-  grid:"M4 4h7v7H4V4zm9 0h7v7h-7V4zM4 13h7v7H4v-7zm9 0h7v7h-7v-7z"
+  grid:"M4 4h7v7H4V4zm9 0h7v7h-7V4zM4 13h7v7H4v-7zm9 0h7v7h-7v-7z",
+  chart:"M4 20V10m6 10V4m6 16v-7m4 7H3"
 };
 const Ic = ({ d, c = "w-4 h-4", s = 2 }) => (
   <svg className={c} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={s} strokeLinecap="round" strokeLinejoin="round">
     <path d={d} />
   </svg>
 );
+
+// PDF düğmesinin yanındaki küçük menü; yalnızca çıktıyı etkiler
+function BaskiSecenekleri({ secim, setSecim }) {
+  const [acik, setAcik] = useState(false);
+  const kutu = useRef(null);
+  useEffect(() => {
+    if (!acik) return;
+    const disari = e => { if (!kutu.current.contains(e.target)) setAcik(false); };
+    const esc = e => { if (e.key === "Escape") setAcik(false); };
+    document.addEventListener("pointerdown", disari);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("pointerdown", disari); document.removeEventListener("keydown", esc); };
+  }, [acik]);
+  const acikSecim = secim.bitenGizle || secim.notGizle;
+  return (
+    <div className="relative" ref={kutu}>
+      <button type="button" className="btn" style={{ padding: ".65rem .6rem", ...(acikSecim ? { color: "var(--accent-text)", borderColor: "var(--accent)" } : {}) }}
+              aria-label="PDF seçenekleri" title="PDF seçenekleri" aria-expanded={acik} onClick={() => setAcik(v => !v)}>
+        <Ic d={I.asagi} c="w-[12.5px] h-[12.5px]" s={3} />
+      </button>
+      {acik && (
+        <div role="group" aria-label="PDF seçenekleri" className="card absolute right-0 top-full mt-2 p-2 z-40 anim-in" style={{ width: 186, boxShadow: "var(--shadow-lg)" }}>
+          {[["bitenGizle", "Bitenleri gizle"], ["notGizle", "Notları gizle"]].map(([alan, ad]) => (
+            <label key={alan} className="flex items-center gap-2.5 px-2 py-2 text-[12.5px] font-bold t-sec cursor-pointer">
+              <input type="checkbox" className="check sm" checked={secim[alan]} onChange={e => setSecim({ ...secim, [alan]: e.target.checked })} /> {ad}
+            </label>
+          ))}
+          <p className="text-[10.5px] font-semibold t-faint px-2 pb-1">Yalnızca PDF'i etkiler.</p>
+        </div>
+      )}
+    </div>
+  );
+}
 
 function StatusPill({ value, onChange, size = "sm" }) {
   const s = ST_STYLE[value];
@@ -323,23 +460,23 @@ function Empty({ icon, title, sub }) {
    ======================================================================= */
 function App() {
   /* ---------- profil & tema ---------- */
-  const [name, setName] = useState(() => localStorage.getItem("flow_name") || (loadLS("task_current_user", {}) || {}).name || "");
+  const [name, setName] = useState(() => localStorage.getItem("flow_name") || (loadLS("task_current_user", {}, nesne) || {}).name || "");
   const [nameDraft, setNameDraft] = useState("");
   const [dark, setDark] = useState(() => localStorage.getItem("flow_theme") === "dark");
 
   /* ---------- veri ---------- */
-  const [cats, setCats] = useState(() => loadLS("flow_cats", null) || loadLS("notion_categories", DEFAULT_CATS));
-  const [tasks, setTasks] = useState(() => (loadLS("flow_tasks", null) || loadLS("notion_tasks", [])).map(normalizeTask));
+  const [cats, setCats] = useState(() => loadLS("flow_cats", null, nesneListesi, DEFAULT_CATS) || loadLS("notion_categories", DEFAULT_CATS, nesneListesi));
+  const [tasks, setTasks] = useState(() => (loadLS("flow_tasks", null, gorevListesi, []) || loadLS("notion_tasks", [], gorevListesi)).map(normalizeTask));
   const [plan, setPlan] = useState(() => {
-    const v = loadLS("flow_plan", null);
+    const v = loadLS("flow_plan", null, planSozlugu, {});
     if (v) return v;
-    const old = loadLS("notion_weekly_plan", null);   // eski gün-adı anahtarlı planı bu haftaya taşı
+    const old = loadLS("notion_weekly_plan", null, nesne);   // eski gün-adı anahtarlı planı bu haftaya taşı
     const out = {};
     if (old) { const mon = mondayOf(new Date()); DAYS.forEach((d, i) => { if (Array.isArray(old[d]) && old[d].length) out[iso(addDays(mon, i))] = old[d].map(({ status, ...r }) => r); }); }
     return out;
   });
-  const [habits, setHabits] = useState(() => loadLS("flow_habits", null) || loadLS("notion_habits", [{ id: "habit_1", title: "Su iç (2.5 L)" }]));
-  const [logs, setLogs] = useState(() => loadLS("flow_logs", null) || loadLS("notion_habit_logs", {}));
+  const [habits, setHabits] = useState(() => loadLS("flow_habits", null, nesneListesi, []) || loadLS("notion_habits", [{ id: "habit_1", title: "Su iç (2.5 L)" }], nesneListesi));
+  const [logs, setLogs] = useState(() => loadLS("flow_logs", null, nesne, {}) || loadLS("notion_habit_logs", {}, nesne));
 
   /* ---------- arayüz ---------- */
   const [view, setView] = useState("weekly");
@@ -357,35 +494,41 @@ function App() {
   const [habitId, setHabitId] = useState(null);
   const [confirm, setConfirm] = useState(null);
   const [toasts, setToasts] = useState([]);
+  const [katPencere, setKatPencere] = useState(null);            // { sil: ad | null }
+  const [duzenle, setDuzenle] = useState(false);
+  const [ai, setAi] = useState(aiOku);
+  const [baskiSecim, setBaskiSecim] = useState(() => {
+    const v = loadLS("flow_print", {}, nesne);
+    return { bitenGizle: v.bitenGizle === true, notGizle: v.notGizle === true };
+  });
   const [dropDay, setDropDay] = useState(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [dropAt, setDropAt] = useState(null);
   const dragRef = useRef(null);
   const dropAtRef = useRef(null);
   const fileRef = useRef(null);
-  const undoRef = useRef(null);
 
   /* ---------- kalıcılık ---------- */
-  useEffect(() => { if (name) localStorage.setItem("flow_name", name); }, [name]);
-  useEffect(() => { localStorage.setItem("flow_cats", JSON.stringify(cats)); }, [cats]);
-  useEffect(() => { localStorage.setItem("flow_tasks", JSON.stringify(tasks)); }, [tasks]);
-  useEffect(() => { localStorage.setItem("flow_plan", JSON.stringify(plan)); }, [plan]);
-  useEffect(() => { localStorage.setItem("flow_habits", JSON.stringify(habits)); }, [habits]);
-  useEffect(() => { localStorage.setItem("flow_logs", JSON.stringify(logs)); }, [logs]);
+  useEffect(() => { if (name) yazLS("flow_name", name); }, [name]);
+  useEffect(() => { yazLS("flow_cats", JSON.stringify(cats)); }, [cats]);
+  useEffect(() => { yazLS("flow_tasks", JSON.stringify(tasks)); }, [tasks]);
+  useEffect(() => { yazLS("flow_plan", JSON.stringify(plan)); }, [plan]);
+  useEffect(() => { yazLS("flow_habits", JSON.stringify(habits)); }, [habits]);
+  useEffect(() => { yazLS("flow_logs", JSON.stringify(logs)); }, [logs]);
+  useEffect(() => { yazLS("flow_print", JSON.stringify(baskiSecim)); }, [baskiSecim]);
   useEffect(() => {
     document.documentElement.classList.toggle("dark", dark);
-    localStorage.setItem("flow_theme", dark ? "dark" : "light");
+    yazLS("flow_theme", dark ? "dark" : "light");
   }, [dark]);
   useEffect(() => { if (!habitId && habits.length) setHabitId(habits[0].id); }, [habits, habitId]);
 
   /* ---------- bildirim + geri al ---------- */
   const toast = useCallback((msg, undo) => {
     const id = uid("t");
-    undoRef.current = undo || null;
-    setToasts(t => [...t.slice(-2), { id, msg, undo: !!undo }]);
+    setToasts(t => [...t.slice(-2), { id, msg, undo }]);                       // her bildirim kendi geri alma işlevini taşır
     setTimeout(() => setToasts(t => t.filter(x => x.id !== id)), undo ? 7000 : 2600);
   }, []);
-  const runUndo = (id) => { if (undoRef.current) { undoRef.current(); undoRef.current = null; } setToasts(t => t.filter(x => x.id !== id)); };
+  const runUndo = (t) => { t.undo(); setToasts(ts => ts.filter(x => x.id !== t.id)); };
   const ask = (title, body, onYes, opts = {}) => setConfirm({ title, body, onYes, ...opts });
 
   /* =====================================================================
@@ -456,12 +599,14 @@ function App() {
     return [...out].sort((a, b) => (a.status === "Done") - (b.status === "Done") || cmp(a, b));
   }, [tasks, filterCat, query, sortBy, showDone]);
 
+  const oneriModeli = useMemo(() => FlowClassify.egit(tasks, cats), [tasks, cats]);
+
   /* =====================================================================
      GÖREV İŞLEMLERİ
      ===================================================================== */
   const patch = (id, fn) => setTasks(ts => ts.map(t => t.id === id ? fn(t) : t));
 
-  // Görev tarafındaki durum değişikliğini o görevin TÜM plan satırlarına yansıt
+  // Görev tamamen bittiğinde o görevin TÜM plan satırlarını kapat
   const mirrorPlan = (p, task) => Object.fromEntries(Object.entries(p).map(([k, arr]) => [k, (arr || []).map(i => {
     if (i.taskId !== task.id) return i;
     const s = i.subTaskId ? (task.subTasks.find(x => x.id === i.subTaskId) || {}).status : task.status;
@@ -473,31 +618,49 @@ function App() {
     const cur = taskMap[id]; if (!cur) return;
     const next = fn(cur);
     setTasks(ts => ts.map(t => t.id === id ? next : t));
-    const stChanged = next.status !== cur.status ||
-      next.subTasks.some((s, k) => !cur.subTasks[k] || cur.subTasks[k].status !== s.status) ||
-      next.subTasks.length !== cur.subTasks.length;
-    if (stChanged) setPlan(p => mirrorPlan(p, next));
+    setPlan(p => syncPlan(p, cur, next));
   };
 
   const addTask = (data) => {
-    const t = normalizeTask({ ...data, id: uid("task"), createdAt: Date.now() });
+    const t = normalizeTask({ ...data, id: uid("task"), createdAt: Date.now(), completedAt: data.status === "Done" ? Date.now() : undefined });
     setTasks(ts => [t, ...ts]);
     toast("Görev eklendi");
     return t;
   };
   const removeTask = (id) => {
-    const snapT = tasks, snapP = plan;
+    const index = tasks.findIndex(t => t.id === id); if (index < 0) return;
+    const silinen = tasks[index], satirlar = satirlariBul(plan, i => i.taskId === id);
     setTasks(ts => ts.filter(t => t.id !== id));
     setPlan(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.filter(i => i.taskId !== id)])));
     if (selId === id) setSelId(null);
-    toast("Görev silindi", () => { setTasks(snapT); setPlan(snapP); });
+    toast("Görev silindi", () => {
+      setTasks(ts => ts.some(t => t.id === id) ? ts : [...ts.slice(0, index), silinen, ...ts.slice(index)]);
+      setPlan(p => satirlariGeriKoy(p, satirlar));
+    });
   };
   const addSub = (id, title) => { if (title.trim()) applyTask(id, t => rollUp({ ...t, subTasks: [...t.subTasks, { id: uid("sub"), title: title.trim(), status: "Not Started" }] })); };
   const delSub = (id, sid) => {
-    const snapT = tasks, snapP = plan;
-    applyTask(id, t => rollUp({ ...t, subTasks: t.subTasks.filter(s => s.id !== sid) }));
+    const cur = taskMap[id]; if (!cur) return;
+    const index = cur.subTasks.findIndex(s => s.id === sid); if (index < 0) return;
+    const silinen = cur.subTasks[index];
+    const kaldir = t => rollUp({ ...t, subTasks: t.subTasks.filter(s => s.id !== sid) });
+    const sonraki = syncPlan(plan, cur, kaldir(cur));
+    const silinenSatirlar = satirlariBul(plan, i => i.subTaskId === sid);
+    // Silme görevi bitirdiyse kapanan diğer satırların eski durumu
+    const eskiDurum = {};
+    Object.entries(sonraki).forEach(([k, arr]) => (arr || []).forEach(i => {
+      const o = (plan[k] || []).find(x => x.id === i.id);
+      if (o && o.status !== i.status) eskiDurum[i.id] = o.status;
+    }));
+    applyTask(id, kaldir);
     setPlan(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.filter(i => i.subTaskId !== sid)])));
-    toast("Adım silindi", () => { setTasks(snapT); setPlan(snapP); });
+    toast("Adım silindi", () => {
+      patch(id, t => t.subTasks.some(s => s.id === sid) ? t : syncFlags({ ...t,
+        status: cur.status, completedAt: cur.completedAt,
+        subTasks: [...t.subTasks.slice(0, index), silinen, ...t.subTasks.slice(index)] }));
+      setPlan(p => satirlariGeriKoy(Object.fromEntries(Object.entries(p).map(([k, v]) =>
+        [k, v.map(i => i.id in eskiDurum ? { ...i, status: eskiDurum[i.id] } : i)])), silinenSatirlar));
+    });
   };
 
   const addCat = (nm) => {
@@ -507,15 +670,63 @@ function App() {
     setCats(c => [...c, { name: n, ...p }]);
     return true;
   };
+  /* ---------- kategori yönetimi: her işlem yalnızca kendi etkisini geri alır ---------- */
+  const catYamala = (nm, alanlar) => setCats(cs => cs.map(c => c.name === nm ? { ...c, ...alanlar } : c));
+  const adDegistir = (eski, yeni) => {
+    setCats(cs => cs.map(c => c.name === eski ? { ...c, name: yeni } : c));
+    setTasks(ts => ts.map(t => t.category === eski ? { ...t, category: yeni } : t));
+    setFilterCat(f => f === eski ? yeni : f);
+  };
+  const catIslemleri = {
+    adlandir: (eski, girilen) => {
+      const yeni = girilen.trim();
+      if (!yeni) return false;
+      if (cats.some(c => c.name !== eski && trLower(c.name) === trLower(yeni))) { toast("Bu kategori zaten var"); return false; }
+      adDegistir(eski, yeni);
+      toast("Kategori adı değişti", () => adDegistir(yeni, eski));
+      return true;
+    },
+    boya: (nm, p) => {
+      const o = cats.find(c => c.name === nm); if (!o || o.color === p.color) return;
+      catYamala(nm, p);
+      toast("Renk değişti", () => catYamala(nm, { color: o.color, text: o.text }));
+    },
+    acikla: (nm, metin) => {
+      const o = cats.find(c => c.name === nm), desc = metin.trim(); if (!o || (o.desc || "") === desc) return;
+      catYamala(nm, { desc });
+      toast("Açıklama kaydedildi", () => catYamala(nm, { desc: o.desc || "" }));
+    },
+    // Silme ve birleştirme: görevler hedefe taşınır, kategori kaldırılır
+    tasi: (nm, hedef, tur) => {
+      const index = cats.findIndex(c => c.name === nm); if (index < 0 || !hedef || hedef === nm) return;
+      const silinen = cats[index], tasinan = new Set(tasks.filter(t => t.category === nm).map(t => t.id));
+      setCats(cs => cs.filter(c => c.name !== nm));
+      setTasks(ts => ts.map(t => t.category === nm ? { ...t, category: hedef } : t));
+      if (filterCat === nm) setFilterCat("Hepsi");
+      toast(tur === "sil" ? "Kategori silindi" : "Kategoriler birleştirildi", () => {
+        setCats(cs => cs.some(c => c.name === nm) ? cs : [...cs.slice(0, index), silinen, ...cs.slice(index)]);
+        setTasks(ts => ts.map(t => tasinan.has(t.id) ? { ...t, category: nm } : t));
+      });
+    }
+  };
   const delCat = (nm) => {
     if (cats.length <= 1) return toast("En az bir kategori kalmalı");
-    ask(`“${nm}” kategorisi silinsin mi?`, "Bu kategorideki görevler silinmez, kalan ilk kategoriye taşınır.", () => {
-      const rest = cats.filter(c => c.name !== nm);
-      setCats(rest);
-      setTasks(ts => ts.map(t => t.category === nm ? { ...t, category: rest[0].name } : t));
-      if (filterCat === nm) setFilterCat("Hepsi");
-      toast("Kategori silindi");
-    }, { danger: true, yes: "Sil" });
+    setKatPencere({ sil: nm });
+  };
+
+  // "Akıllı düzenle" onayı: tek "Geri al" ile hepsi döner
+  const onerileriUygula = (degisiklikler, yeniKategoriler) => {
+    const hedefler = new Map(degisiklikler.map(d => [d.id, d.kategori]));
+    const eklenecek = yeniKategoriler.filter(y => degisiklikler.some(d => d.kategori === y.ad) && !cats.some(c => c.name === y.ad))
+      .map((y, i) => ({ name: y.ad, desc: y.aciklama, ...PALETTE[(cats.length + i) % PALETTE.length] }));
+    const onceki = new Map(tasks.filter(t => hedefler.has(t.id)).map(t => [t.id, t.category]));
+    setCats(cs => [...cs, ...eklenecek]);
+    setTasks(ts => ts.map(t => hedefler.has(t.id) ? { ...t, category: hedefler.get(t.id) } : t));
+    setDuzenle(false);
+    toast(degisiklikler.length + " görevin kategorisi değişti", () => {
+      setTasks(ts => ts.map(t => onceki.has(t.id) ? { ...t, category: onceki.get(t.id) } : t));
+      setCats(cs => cs.filter(c => !eklenecek.some(e => e.name === c.name)));
+    });
   };
 
   /* =====================================================================
@@ -527,9 +738,9 @@ function App() {
     setPlan(p => ({ ...p, [key]: [...(p[key] || []), { id: uid("wp"), taskId, subTaskId: subTaskId || null, time: time || "", note: "", status: st }] }));
   };
   const removeFromPlan = (key, id) => {
-    const snap = plan;
+    const satirlar = satirlariBul(plan, (i, k) => k === key && i.id === id);
     setPlan(p => ({ ...p, [key]: (p[key] || []).filter(i => i.id !== id) }));
-    toast("Programdan çıkarıldı", () => setPlan(snap));
+    toast("Programdan çıkarıldı", () => setPlan(p => satirlariGeriKoy(p, satirlar)));
   };
   const patchItem = (key, id, fields) =>
     setPlan(p => ({ ...p, [key]: (p[key] || []).map(i => i.id === id ? { ...i, ...fields } : i) }));
@@ -558,35 +769,42 @@ function App() {
 
   const clearDay = (key) => {
     if (!(plan[key] || []).length) return;
-    const snap = plan;
+    const satirlar = satirlariBul(plan, (i, k) => k === key);
     ask(`${longDate(key)} temizlensin mi?`, "Bu günün planı silinir; görevlerin kendisi kalır.", () => {
       setPlan(p => ({ ...p, [key]: [] }));
-      toast("Gün temizlendi", () => setPlan(snap));
+      toast("Gün temizlendi", () => setPlan(p => satirlariGeriKoy(p, satirlar)));
     }, { danger: true, yes: "Temizle" });
   };
   const clearWeek = () => {
     if (!dayKeys.some(k => (plan[k] || []).length)) return toast("Bu hafta zaten boş");
-    const snap = plan;
+    const satirlar = satirlariBul(plan, (i, k) => dayKeys.includes(k));
     ask("Tüm hafta sıfırlansın mı?", `${weekLabel(weekStart)} haftasındaki tüm plan satırları silinir.\nGörevlerin kendisi ve diğer haftalar etkilenmez.`, () => {
       setPlan(p => { const n = { ...p }; dayKeys.forEach(k => delete n[k]); return n; });
-      toast("Hafta sıfırlandı", () => setPlan(snap));
+      toast("Hafta sıfırlandı", () => setPlan(p => satirlariGeriKoy(p, satirlar)));
     }, { danger: true, yes: "Haftayı sıfırla" });
+  };
+  // Kopyalanan satırlar her zaman "Başlamadı" açılır
+  const satirEkle = (ekler) => {                       // ekler: [{ key, item }]
+    const yeni = ekler.map(({ key, item }) => ({ key, item: { ...item, id: uid("wp"), status: "Not Started" } }));
+    const ekle = p => yeni.reduce((n, { key, item }) => ({ ...n, [key]: [...(n[key] || []), item] }), p);
+    const sonPlan = ekle(plan);
+    const sonGorevler = yenidenTuret(tasks, sonPlan, yeni.map(x => x.item));
+    const degisen = tasks.filter((t, i) => t !== sonGorevler[i]);
+    setPlan(ekle);
+    setTasks(ts => yenidenTuret(ts, sonPlan, yeni.map(x => x.item)));
+    return () => {                                     // geri al
+      const ids = new Set(yeni.map(x => x.item.id));
+      setPlan(p => Object.fromEntries(Object.entries(p).map(([k, v]) => [k, v.filter(i => !ids.has(i.id))])));
+      setTasks(ts => ts.map(t => { const eski = degisen.find(d => d.id === t.id); return eski ? durumlariGeriAl(t, eski) : t; }));
+    };
   };
   const copyPrevWeek = () => {
     const prev = DAYS.map((_, i) => iso(addDays(weekStart, i - 7)));
     const src = prev.flatMap((k, i) => (plan[k] || []).map(it => ({ i, it })));
     if (!src.length) return toast("Önceki hafta boş");
-    const snap = plan;
     ask("Önceki hafta kopyalansın mı?", `${src.length} plan satırı bu haftanın aynı günlerine eklenecek.`, () => {
-      setPlan(p => {
-        const n = { ...p };
-        src.forEach(({ i, it }) => {
-          const k = dayKeys[i];
-          n[k] = [...(n[k] || []), { ...it, id: uid("wp") }];
-        });
-        return n;
-      });
-      toast(src.length + " satır kopyalandı", () => setPlan(snap));
+      const geri = satirEkle(src.map(({ i, it }) => ({ key: dayKeys[i], item: it })));
+      toast(src.length + " satır kopyalandı", geri);
     }, { yes: "Kopyala" });
   };
   const sortDay = (key) => setPlan(p => ({
@@ -656,28 +874,25 @@ function App() {
   useEffect(() => {
     const h = (e) => {
       const typing = ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName);
-      if (e.key === "Escape") { setCopying(null); if (!planFor && !showNew && !noteFor && !confirm) setSelId(null); }
+      const pencere = planFor || showNew || noteFor || confirm || katPencere || duzenle;
+      if (e.key === "Escape") { setCopying(null); if (!pencere) setSelId(null); }
       if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (planFor || showNew || noteFor || confirm) return;
+      if (pencere) return;
       if (view === "weekly") {
         if (e.key === "ArrowLeft")  { e.preventDefault(); setWeekStart(w => addDays(w, -7)); }
         if (e.key === "ArrowRight") { e.preventDefault(); setWeekStart(w => addDays(w, 7)); }
         if (e.key.toLowerCase() === "t") setWeekStart(mondayOf(new Date()));
       }
       if (e.key.toLowerCase() === "n" && !sel) { e.preventDefault(); setShowNew(true); }
-      if (["1","2","3","4"].includes(e.key)) setView(["weekly","tasks","habits","settings"][+e.key - 1]);
+      if (["1","2","3","4","5"].includes(e.key)) setView(["weekly","tasks","habits","progress","settings"][+e.key - 1]);
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [view, planFor, showNew, noteFor, confirm, sel]);
+  }, [view, planFor, showNew, noteFor, confirm, sel, katPencere, duzenle]);
 
   /* ---------- yedekleme ---------- */
   const exportData = () => {
-    const blob = new Blob([JSON.stringify({ v: 2, name, cats, tasks, plan, habits, logs }, null, 2)], { type: "application/json;charset=utf-8" });
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = `flow-yedek-${iso(new Date())}.json`;
-    a.click(); URL.revokeObjectURL(a.href);
+    dosyaIndir(`flow-yedek-${iso(new Date())}.json`, JSON.stringify({ v: 2, name, cats, tasks, plan, habits, logs }, null, 2));
     toast("Yedek indirildi");
   };
   const importData = (e) => {
@@ -686,6 +901,10 @@ function App() {
     rd.onload = ev => {
       try {
         const d = JSON.parse(ev.target.result);
+        // Bozuk bir dosya mevcut verinin üzerine yazılmasın
+        const uygun = (v, f) => v == null || f(v);
+        if (!uygun(d.cats || d.categories, nesneListesi) || !uygun(d.tasks, gorevListesi) || !uygun(d.habits, nesneListesi) ||
+            !uygun(d.logs || d.habitLogs, nesne) || !uygun(d.plan || d.weeklyPlan, planSozlugu)) throw new Error("biçim");
         if (d.cats || d.categories) setCats(d.cats || d.categories);
         if (d.tasks) setTasks(d.tasks.map(normalizeTask));
         if (d.habits) setHabits(d.habits);
@@ -703,6 +922,38 @@ function App() {
       e.target.value = "";
     };
     rd.readAsText(f);
+  };
+
+  /* =====================================================================
+     PDF / YAZDIRMA: sayfayı js/print.js dizer, burada yalnızca verisi hazırlanır
+     ===================================================================== */
+  const baskiVerisi = () => ({
+    title: "Haftalık Program",
+    range: `${weekLabel(weekStart)} · ${isoWeekNo(weekStart)}. hafta`,
+    name,
+    summary: `${wDone} / ${wTotal} bitti (%${wPct}) · ${fmtDur(wMinutes)} planlı · ${dayKeys.filter(k => rowsOf(k).length).length} / 7 gün dolu`,
+    legend: "☐ başlamadı · ◐ devam ediyor · ☑ bitti" + (baskiSecim.bitenGizle && wDone ? ` (${wDone} biten satır gizli)` : "") + ` · ${iso(new Date())} tarihinde oluşturuldu`,
+    days: dayKeys.map((key, i) => ({
+      name: DAYS[i], date: `${parseKey(key).getDate()} ${MONTHS3[parseKey(key).getMonth()]}`, weekend: i > 4, today: key === todayKey,
+      cards: rowsOf(key).filter(({ r }) => !(baskiSecim.bitenGizle && r.status === "Done")).map(({ item, r }) => ({
+        time: item.time, parent: r.sub ? r.task.title : "", title: r.title, note: baskiSecim.notGizle ? "" : item.note,
+        done: r.status === "Done", mark: ST_MARK[r.status], color: P_STYLE[r.task.priority].c
+      }))
+    }))
+  });
+  const baskiRef = useRef(null);
+  baskiRef.current = name ? baskiVerisi : null;             // olay geldiğinde ekrandaki haftanın güncel verisi
+  const baskiKur = () => { if (baskiRef.current) buildPrint(document.getElementById("print-sheet"), baskiRef.current()); };
+  useEffect(() => {                                         // PDF düğmesi ve Ctrl+P aynı yoldan geçer
+    window.addEventListener("beforeprint", baskiKur);
+    return () => window.removeEventListener("beforeprint", baskiKur);
+  }, []);
+  useEffect(() => { if (name) printFonts(baskiVerisi()); }, [name, plan, tasks, weekStart]);   // Ctrl+P beklemez; yazı tipi önceden insin
+  const yazdir = async () => {
+    const bekle = printFonts(baskiVerisi());
+    if (bekle) await bekle;
+    baskiKur();                                             // beforeprint göndermeyen tarayıcılar için
+    window.print();
   };
 
   /* =====================================================================
@@ -724,64 +975,6 @@ function App() {
       </div>
     );
   }
-
-  /* =====================================================================
-     PDF / YAZDIRMA SAYFASI
-     ===================================================================== */
-  const psDays = dayKeys.map(k => rowsOf(k).map(({ item, r }) => ({
-    title: (r.sub ? "" : "") + r.title, time: item.time, parent: r.sub ? r.task.title : "", note: item.note
-  })));
-  const psFont = psFontSize(psDays);
-
-  const printSheet = (
-    <div>
-      <div className="ps-head">
-        <div>
-          <div className="ps-title">Haftalık Program</div>
-          <div className="ps-range">{weekLabel(weekStart)} · {isoWeekNo(weekStart)}. hafta</div>
-        </div>
-        <div className="ps-right">
-          <b>{name}</b>
-          {iso(new Date())} tarihinde oluşturuldu
-        </div>
-      </div>
-      <div className="ps-stats">
-        <div className="ps-stat"><span>Toplam görev</span><b>{wTotal}</b></div>
-        <div className="ps-stat"><span>Tamamlanan</span><b>{wDone} / {wTotal} (%{wPct})</b></div>
-        <div className="ps-stat"><span>Planlanan süre</span><b>{fmtDur(wMinutes)}</b></div>
-        <div className="ps-stat"><span>Dolu gün</span><b>{dayKeys.filter(k => rowsOf(k).length).length} / 7</b></div>
-      </div>
-      <div className="ps-grid" style={{ fontSize: psFont + "px" }}>
-        {dayKeys.map((key, i) => {
-          const d = parseKey(key), rows = rowsOf(key);
-          return (
-            <div key={key} className={"ps-col" + (i > 4 ? " wknd" : "") + (key === todayKey ? " today" : "")}>
-              <div className="ps-colhead">
-                <b>{DAYS[i]}</b>
-                <span>{d.getDate()} {MONTHS3[d.getMonth()]}</span>
-              </div>
-              <div className="ps-body">
-                {rows.length === 0 && <div className="ps-empty">—</div>}
-                {rows.map(({ item, r }) => (
-                  <div key={item.id} className={"ps-card" + (r.status === "Done" ? " done" : "")}
-                       style={{ borderLeftColor: P_STYLE[r.task.priority].c }}>
-                    {item.time && <div className="ps-time">{item.time}</div>}
-                    {r.sub && <div className="ps-parent">{r.task.title}</div>}
-                    <div className="ps-ttl"><span className="mark">{ST_MARK[r.status]}</span><span>{r.title}</span></div>
-                    {item.note && <div className="ps-note">{item.note}</div>}
-                  </div>
-                ))}
-              </div>
-            </div>
-          );
-        })}
-      </div>
-      <div className="ps-foot">
-        <span>Flow · Görev &amp; Haftalık Planlayıcı</span>
-        <span>☐ başlamadı · ◐ devam ediyor · ☑ bitti</span>
-      </div>
-    </div>
-  );
 
   /* =====================================================================
      ARAYÜZ
@@ -813,6 +1006,7 @@ function App() {
             <NavBtn id="weekly"   icon={I.cal}    label="Haftalık Program" />
             <NavBtn id="tasks"    icon={I.target} label="Tüm Görevler" />
             <NavBtn id="habits"   icon={I.leaf}   label="Alışkanlıklar" />
+            <NavBtn id="progress" icon={I.chart}  label="Gelişim" />
             <NavBtn id="settings" icon={I.gear}   label="Ayarlar" />
           </nav>
         </div>
@@ -827,6 +1021,7 @@ function App() {
             <NavBtn id="weekly"   icon={I.cal}    label="Haftalık Program" />
             <NavBtn id="tasks"    icon={I.target} label="Tüm Görevler" />
             <NavBtn id="habits"   icon={I.leaf}   label="Alışkanlıklar" />
+            <NavBtn id="progress" icon={I.chart}  label="Gelişim" />
             <NavBtn id="settings" icon={I.gear}   label="Ayarlar" />
           </div>
         )}
@@ -882,9 +1077,12 @@ function App() {
                   <button className="btn btn-danger" onClick={clearWeek} title="Bu haftanın tüm planını sıfırla">
                     <Ic d={I.trash} /> <span className="hidden sm:inline">Haftayı sıfırla</span>
                   </button>
-                  <button className="btn btn-primary" onClick={() => window.print()} title="A4 yatay PDF çıktısı">
-                    <Ic d={I.print} /> PDF
-                  </button>
+                  <div className="flex items-center gap-1">
+                    <button className="btn btn-primary" onClick={yazdir} title="A4 yatay PDF çıktısı">
+                      <Ic d={I.print} /> PDF
+                    </button>
+                    <BaskiSecenekleri secim={baskiSecim} setSecim={setBaskiSecim} />
+                  </div>
                 </div>
               </header>
 
@@ -913,8 +1111,8 @@ function App() {
 
                       {copying && (
                         <button className="btn btn-primary w-full mb-2 py-2 text-[11px]" onClick={() => {
-                          setPlan(p => ({ ...p, [key]: [...(p[key] || []), { ...copying.item, id: uid("wp") }] }));
-                          setCopying(null); toast("Kopyalandı → " + shortDate(key));
+                          const geri = satirEkle([{ key, item: copying.item }]);
+                          setCopying(null); toast("Kopyalandı → " + shortDate(key), geri);
                         }}>📥 Buraya kopyala</button>
                       )}
 
@@ -926,7 +1124,7 @@ function App() {
                             <span className="text-[11px] font-bold t-faint">{MONTHS3[d.getMonth()]}</span>
                           </div>
                         </div>
-                        <div className="flex items-center gap-0.5 shrink-0">
+                        <div className="day-tools">
                           {rows.length > 0 && (
                             <span className="chip mr-0.5 tabular-nums" style={{ background: "var(--surface-3)", color: "var(--muted)" }}>{done}/{rows.length}</span>
                           )}
@@ -954,7 +1152,7 @@ function App() {
                               onDragEnd={endDrag}
                               onClick={() => setSelId(r.task.id)}
                               onContextMenu={e => { e.preventDefault(); setNoteFor({ key, item }); }}
-                              className={"w-card group" + (done ? " done" : "") + (copying && copying.item.id === item.id ? " copying" : "")}
+                              className={"w-card" + (done ? " done" : "") + (copying && copying.item.id === item.id ? " copying" : "")}
                               style={{ "--prio": P_STYLE[r.task.priority].c }}>
 
                               <div className="flex items-start gap-2">
@@ -972,9 +1170,9 @@ function App() {
                                 </div>
                               </div>
 
-                              <div className="flex items-center justify-between gap-1 mt-2">
+                              <div className="flex flex-wrap items-center justify-between gap-1 mt-2">
                                 <StatusPill value={r.status} onChange={v => setItemStatus(key, item.id, v)} />
-                                <div className="flex items-center gap-0.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity">
+                                <div className="w-tools">
                                   <button className="icon-btn" style={{ width: 24, height: 24 }} title="Yukarı taşı" disabled={ri === 0}
                                           onClick={e => { e.stopPropagation(); moveItem(key, index, -1); }}><Ic d={I.up} c="w-3.5 h-3.5" /></button>
                                   <button className="icon-btn" style={{ width: 24, height: 24 }} title="Aşağı taşı" disabled={ri === rows.length - 1}
@@ -1020,7 +1218,10 @@ function App() {
                     {tasks.filter(t => t.status !== "Done").length} aktif · {tasks.filter(t => t.status === "Done").length} tamamlandı
                   </p>
                 </div>
-                <button className="btn btn-primary py-3 px-5" onClick={() => setShowNew(true)}><Ic d={I.plus} /> Yeni görev <span className="opacity-60 font-bold">N</span></button>
+                <div className="flex flex-wrap gap-2">
+                  <button className="btn py-3" title="Listedeki görevler için kategori öner" onClick={() => { setSelId(null); setDuzenle(true); }}>Akıllı düzenle</button>
+                  <button className="btn btn-primary py-3 px-5" onClick={() => setShowNew(true)}><Ic d={I.plus} /> Yeni görev <span className="opacity-60 font-bold">N</span></button>
+                </div>
               </header>
 
               {/* arama + sırala */}
@@ -1063,6 +1264,7 @@ function App() {
                   );
                 })}
                 <CatAdder onAdd={addCat} />
+                <button className="btn btn-sm btn-ghost" onClick={() => setKatPencere({ sil: null })}>Kategorileri yönet</button>
               </div>
 
               {/* liste */}
@@ -1119,6 +1321,9 @@ function App() {
           <HabitsView {...{ habits, setHabits, logs, setLogs, habitId, setHabitId, month, setMonth, ask, toast }} />
         )}
 
+        {/* ============================= GELİŞİM ============================= */}
+        {view === "progress" && <GelisimView {...{ tasks, plan, cats, habits, logs }} />}
+
         {/* ============================= AYARLAR ============================= */}
         {view === "settings" && (
           <div className="h-full overflow-y-auto scroll-thin p-4 md:p-8">
@@ -1161,11 +1366,13 @@ function App() {
                 </div>
               </div>
 
+              <AiAyarlari ai={ai} setAi={setAi} />
+
               <div className="card p-6 mt-4">
                 <h3 className="font-extrabold t-main mb-3">Klavye kısayolları</h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-8 gap-y-2 text-[12.5px] font-semibold t-muted">
                   {[["← / →", "Haftalar arası geçiş"], ["T", "Bu haftaya dön"], ["N", "Yeni görev"], ["Esc", "Pencereyi kapat"],
-                    ["1 – 4", "Sekmeler arası geçiş"], ["Sağ tık", "Plan kartına not ekle"]].map(([k, v]) => (
+                    ["1 – 5", "Sekmeler arası geçiş"], ["Sağ tık", "Plan kartına not ekle"]].map(([k, v]) => (
                     <div key={k} className="flex items-center justify-between gap-3 py-1.5 border-b bd">
                       <span>{v}</span>
                       <kbd className="chip" style={{ background: "var(--surface-3)", color: "var(--text-2)" }}>{k}</kbd>
@@ -1178,7 +1385,7 @@ function App() {
                 <h3 className="font-extrabold mb-1" style={{ color: "var(--danger)" }}>Tüm verileri sil</h3>
                 <p className="text-xs font-medium t-muted mb-4">Görevler, planlar, alışkanlıklar ve isim dâhil her şey silinir. Geri alınamaz.</p>
                 <button className="btn btn-danger" onClick={() => ask("Her şey silinsin mi?", "Bu işlem geri alınamaz. Önce yedek almanı öneririm.", () => {
-                  ["flow_name","flow_cats","flow_tasks","flow_plan","flow_habits","flow_logs"].forEach(k => localStorage.removeItem(k));
+                  sifirla();
                   location.reload();
                 }, { danger: true, yes: "Evet, sil" })}>Verileri sıfırla</button>
               </div>
@@ -1192,7 +1399,7 @@ function App() {
           {sel && (
             <TaskPanel
               key={sel.id}
-              task={sel} cats={cats} plan={plan}
+              task={sel} cats={cats} plan={plan} oneriModeli={oneriModeli}
               onClose={() => setSelId(null)}
               onPatch={fn => applyTask(sel.id, fn)}
               onAddSub={title => addSub(sel.id, title)}
@@ -1206,7 +1413,13 @@ function App() {
         </aside>
 
         {/* ========================= MODALLER ========================= */}
-        {showNew && <NewTaskModal cats={cats} onAddCat={addCat} onClose={() => setShowNew(false)}
+        {katPencere && <KategoriModal cats={cats} tasks={tasks} baslangic={katPencere.sil} islemler={catIslemleri} onAdd={addCat}
+                                      onClose={() => setKatPencere(null)} />}
+
+        {duzenle && <AkilliDuzenle tasks={visibleTasks} tumGorevler={tasks} cats={cats} ai={ai} onUygula={onerileriUygula}
+                                   onClose={() => setDuzenle(false)} />}
+
+        {showNew && <NewTaskModal cats={cats} oneriModeli={oneriModeli} onClose={() => setShowNew(false)}
                                   onSave={(d, alsoPlan) => { const t = addTask(d); setShowNew(false); if (alsoPlan) setPlanFor(todayKey); else setSelId(t.id); }} />}
 
         {planFor && <PlanModal dateKey={planFor} tasks={tasks} cats={cats} scheduled={scheduledSet}
@@ -1223,13 +1436,12 @@ function App() {
           {toasts.map(t => (
             <div key={t.id} className="toast pointer-events-auto">
               <span>{t.msg}</span>
-              {t.undo && <button className="btn btn-sm" onClick={() => runUndo(t.id)}>Geri al</button>}
+              {t.undo && <button className="btn btn-sm" onClick={() => runUndo(t)}>Geri al</button>}
             </div>
           ))}
         </div>
       </main>
 
-      {ReactDOM.createPortal(printSheet, document.getElementById("print-sheet"))}
     </div>
   );
 }
@@ -1253,7 +1465,7 @@ function CatAdder({ onAdd }) {
 /* =======================================================================
    6 · GÖREV DETAY PANELİ  (tek sayfa, tamamı kaydırılabilir)
    ======================================================================= */
-function TaskPanel({ task, cats, plan, onClose, onPatch, onAddSub, onDelSub, onDelete, onTime, onUnschedule, onGoWeek }) {
+function TaskPanel({ task, cats, plan, oneriModeli, onClose, onPatch, onAddSub, onDelSub, onDelete, onTime, onUnschedule, onGoWeek }) {
   const [sub, setSub] = useState("");
   const done = task.status === "Done";
   const sd = task.subTasks.filter(s => s.status === "Done").length;
@@ -1310,6 +1522,8 @@ function TaskPanel({ task, cats, plan, onClose, onPatch, onAddSub, onDelSub, onD
                     className="select" style={{ background: c.color, color: c.text, borderColor: "transparent", fontWeight: 800 }}>
               {cats.map(x => <option key={x.name} value={x.name}>{x.name}</option>)}
             </select>
+            <OneriEtiketi oneri={FlowClassify.oner(oneriModeli, task, task.id)} secili={task.category}
+                          onUygula={k => onPatch(t => ({ ...t, category: k }))} />
           </div>
           <div>
             <label className="text-[10px] font-black uppercase tracking-widest t-faint block mb-1.5">Teslim tarihi</label>
@@ -1411,11 +1625,13 @@ function TaskPanel({ task, cats, plan, onClose, onPatch, onAddSub, onDelSub, onD
 /* =======================================================================
    7 · YENİ GÖREV MODALI
    ======================================================================= */
-function NewTaskModal({ cats, onAddCat, onClose, onSave }) {
+function NewTaskModal({ cats, oneriModeli, onClose, onSave }) {
   const [f, setF] = useState({ title: "", category: cats[0] ? cats[0].name : "", priority: "Orta", status: "Not Started", details: "", due: "" });
   const [steps, setSteps] = useState([]);
   const [step, setStep] = useState("");
   const set = (k, v) => setF(p => ({ ...p, [k]: v }));
+  // Yazarken yalnızca cihaz içi öneri çalışır; Gemini'ye istek gitmez
+  const oneri = FlowClassify.oner(oneriModeli, { title: f.title, subTasks: steps.map(title => ({ title })) });
 
   return (
     <Modal onClose={onClose} width="600px">
@@ -1435,6 +1651,7 @@ function NewTaskModal({ cats, onAddCat, onClose, onSave }) {
             <select value={f.category} onChange={e => set("category", e.target.value)} className="select">
               {cats.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
             </select>
+            <OneriEtiketi oneri={oneri} secili={f.category} onUygula={k => set("category", k)} />
           </div>
           <div>
             <label className="text-[10px] font-black uppercase tracking-widest t-faint block mb-1.5">Öncelik</label>
@@ -1738,8 +1955,534 @@ function HabitsView({ habits, setHabits, logs, setLogs, habitId, setHabitId, mon
   );
 }
 
+/* =======================================================================
+   10b · GELİŞİM SAYFASI  (hesaplar js/stats.js içinde)
+   ======================================================================= */
+const kisaGun = k => { const d = parseKey(k); return `${d.getDate()} ${MONTHS3[d.getMonth()]}`; };
+const yuzdeYaz = v => v == null ? "—" : "%" + v;
+
+// Fare, dokunma ve klavye ile aynı bilgiyi grafiğin altındaki satırda gösterir
+const izle = (metin, sec) => ({
+  tabIndex: 0, "aria-label": metin,
+  onPointerEnter: () => sec(metin), onClick: () => sec(metin), onFocus: () => sec(metin)
+});
+
+function Grafik({ baslik, aciklama, bos, children }) {
+  return (
+    <section className="card p-4 md:p-5 mb-4">
+      <h2 className="text-[15px] font-extrabold t-main">{baslik}</h2>
+      {aciklama && <p className="text-[11.5px] font-semibold t-muted mt-0.5 mb-3">{aciklama}</p>}
+      {bos ? <p className="text-[12.5px] font-semibold t-muted text-center py-7 px-3 mt-3 rounded-xl" style={{ border: "1px dashed var(--border-2)" }}>{bos}</p> : children}
+    </section>
+  );
+}
+const Bilgi = ({ metin }) => (
+  <p aria-live="polite" className="text-[12px] font-bold t-sec surface-2 border bd rounded-lg px-3 py-2 mt-3" data-bilgi>
+    {metin || "Değerleri görmek için üzerine gel ya da dokun."}
+  </p>
+);
+const Lejant = () => (
+  <div className="flex gap-4 text-[11px] font-bold t-muted mb-2">
+    <span className="inline-flex items-center gap-1.5"><i className="lj planli" /> Planlanan</span>
+    <span className="inline-flex items-center gap-1.5"><i className="lj biten" /> Biten</span>
+  </div>
+);
+
+function HaftalikGrafik({ haftalar }) {
+  const kutu = useRef(null);
+  const [en, setEn] = useState(600);
+  const [bilgi, setBilgi] = useState("");
+  useEffect(() => {
+    const olc = () => kutu.current && setEn(Math.max(220, kutu.current.clientWidth));
+    olc();
+    window.addEventListener("resize", olc);
+    return () => window.removeEventListener("resize", olc);
+  }, []);
+  const sirada = Math.max(4, Math.min(12, Math.floor(en / 48)));           // bir satıra sığan hafta
+  const satirlar = [];
+  for (let i = haftalar.length; i > 0; i -= sirada) satirlar.unshift(haftalar.slice(Math.max(0, i - sirada), i));
+  const enCok = Math.max(1, ...haftalar.map(h => h.planlanan));
+  const gen = en / sirada, Y = 96, UST = 18;
+  return (
+    <div ref={kutu}>
+      <Lejant />
+      {satirlar.map((grup, r) => (
+        <svg key={r} width="100%" height={Y + UST + 20} viewBox={`0 0 ${en} ${Y + UST + 20}`} className="block mb-1">
+          <line x1="0" x2={en} y1={Y + UST + .5} y2={Y + UST + .5} style={{ stroke: "var(--border-2)" }} />
+          {grup.map((h, i) => {
+            const x = i * gen, bw = Math.min(14, gen / 2 - 5), orta = x + gen / 2;
+            const p = h.planlanan / enCok * Y, b = h.biten / enCok * Y;
+            const metin = `${kisaGun(h.bas)} haftası: ${h.planlanan} planlanan, ${h.biten} biten` + (h.oran == null ? "" : `, tamamlama %${h.oran}`);
+            return (
+              <g key={h.bas} className="isaret" {...izle(metin, setBilgi)}>
+                <rect x={x} y="0" width={gen} height={Y + UST + 20} fill="transparent" />
+                <rect x={orta - bw - 1} y={UST + Y - p} width={bw} height={p} rx="3" style={{ fill: "var(--accent-soft)", stroke: "var(--accent)", strokeWidth: 1.25 }} />
+                <rect x={orta + 1} y={UST + Y - b} width={bw} height={b} rx="3" style={{ fill: "var(--accent)" }} />
+                <text x={orta} y={UST + Y - Math.max(p, b) - 5} textAnchor="middle" className="g-deger">{h.oran == null ? "" : "%" + h.oran}</text>
+                <text x={orta} y={Y + UST + 14} textAnchor="middle" className="g-etiket">{kisaGun(h.bas)}</text>
+              </g>
+            );
+          })}
+        </svg>
+      ))}
+      <Bilgi metin={bilgi} />
+      <details className="mt-2">
+        <summary className="text-[11.5px] font-bold t-muted cursor-pointer">Tablo olarak göster</summary>
+        <table className="g-tablo mt-2">
+          <thead><tr><th>Hafta</th><th>Planlanan</th><th>Biten</th><th>Oran</th></tr></thead>
+          <tbody>{haftalar.map(h => <tr key={h.bas}><td>{kisaGun(h.bas)}</td><td>{h.planlanan}</td><td>{h.biten}</td><td>{yuzdeYaz(h.oran)}</td></tr>)}</tbody>
+        </table>
+      </details>
+    </div>
+  );
+}
+
+function KategoriGrafik({ liste }) {
+  const [bilgi, setBilgi] = useState("");
+  const enDk = Math.max(1, ...liste.map(k => k.planlananDakika));
+  const enAdet = Math.max(1, ...liste.map(k => k.planlananAdet));
+  return (
+    <div>
+      <Lejant />
+      <div className="flex flex-col gap-3">
+        {liste.map(k => {
+          const sureli = k.planlananDakika > 0;
+          const p = sureli ? k.planlananDakika / enDk : k.planlananAdet / enAdet;
+          const b = sureli ? k.bitenDakika / enDk : k.bitenAdet / enAdet;
+          const yazi = sureli ? `${fmtDur(k.bitenDakika)} / ${fmtDur(k.planlananDakika)}` : `${k.bitenAdet} / ${k.planlananAdet} satır (süre girilmemiş)`;
+          const metin = `${k.ad}: tamamlanan ${sureli ? fmtDur(k.bitenDakika) : k.bitenAdet + " satır"}, planlanan ${sureli ? fmtDur(k.planlananDakika) : k.planlananAdet + " satır"} (${k.bitenAdet}/${k.planlananAdet} satır bitti)`;
+          return (
+            <div key={k.ad} className="isaret cursor-pointer" {...izle(metin, setBilgi)}>
+              <div className="flex items-baseline justify-between gap-2 mb-1">
+                <span className="text-[12px] font-extrabold t-main truncate">{k.ad}</span>
+                <span className="text-[11px] font-bold t-muted tabular-nums text-right">{yazi}</span>
+              </div>
+              <svg width="100%" height="20" className="block">
+                <rect x="1" y="1" height="8" rx="3" width={`${p * 99}%`} style={{ fill: "var(--accent-soft)", stroke: "var(--accent)", strokeWidth: 1.25 }} />
+                <rect x="1" y="12" height="8" rx="3" width={`${b * 99}%`} style={{ fill: "var(--accent)" }} />
+              </svg>
+            </div>
+          );
+        })}
+      </div>
+      <Bilgi metin={bilgi} />
+    </div>
+  );
+}
+
+function IsiHaritasi({ gunler }) {
+  const [bilgi, setBilgi] = useState("");
+  const haftalar = [];
+  gunler.forEach((g, i) => { if (i % 7 === 0) haftalar.push([]); haftalar[haftalar.length - 1].push(g); });
+  const bloklar = [];                                                        // 13 haftalık bloklar: telefona sığar
+  for (let i = haftalar.length; i > 0; i -= 13) bloklar.unshift(haftalar.slice(Math.max(0, i - 13), i));
+  const duzey = n => n === 0 ? 0 : n === 1 ? 1 : n === 2 ? 2 : n <= 4 ? 3 : 4;
+  const H = 22, SOL = 24;
+  return (
+    <div>
+      <div className="flex flex-wrap gap-x-6 gap-y-3">
+        {bloklar.map((blok, b) => {
+          const W = SOL + blok.length * H;
+          return (
+            <svg key={b} viewBox={`0 0 ${W} ${16 + 7 * H}`} style={{ width: W, maxWidth: "100%" }} className="block">
+              {["Pzt", "", "Çar", "", "Cum", "", "Paz"].map((d, i) => <text key={i} x="0" y={16 + i * H + 14} className="g-etiket">{d}</text>)}
+              {blok.map((hafta, x) => (
+                <React.Fragment key={hafta[0].key}>
+                  {(x === 0 || parseKey(hafta[0].key).getDate() <= 7) && <text x={SOL + x * H} y="10" className="g-etiket">{MONTHS3[parseKey(hafta[0].key).getMonth()]}</text>}
+                  {hafta.map((g, y) => {
+                    const d = duzey(g.sayi), metin = `${longDate(g.key)}: ${g.sayi} satır bitti`;
+                    return (
+                      <g key={g.key} className="isaret" data-gun={g.key} {...izle(metin, setBilgi)}>
+                        <rect x={SOL + x * H} y={16 + y * H} width={H - 3} height={H - 3} rx="4" className={"isi isi-" + d} />
+                        {g.sayi > 0 && <text x={SOL + x * H + (H - 3) / 2} y={16 + y * H + 13.5} textAnchor="middle" className={"isi-yazi" + (d > 2 ? " koyu" : "")}>{g.sayi}</text>}
+                      </g>
+                    );
+                  })}
+                </React.Fragment>
+              ))}
+            </svg>
+          );
+        })}
+      </div>
+      <Bilgi metin={bilgi} />
+    </div>
+  );
+}
+
+function GelisimView({ tasks, plan, cats, habits, logs }) {
+  const [aralik, setAralik] = useState(4);
+  const [kategori, setKategori] = useState("Hepsi");
+  const secili = kategori === "Hepsi" || cats.some(c => c.name === kategori) ? kategori : "Hepsi";
+  const bugun = iso(new Date());
+  const girdi = { tasks, plan, bugun, aralik, kategori: secili };
+  const o = FlowStats.ozet(girdi);
+  const haftalar = FlowStats.haftalik(girdi);
+  const kategoriler = FlowStats.kategoriDagilimi(girdi);
+  const gunler = FlowStats.gunluk(girdi);
+  const aliskanlik = FlowStats.aliskanliklar({ habits, logs, bugun, aralik });
+  const aralikAdi = aralik === "tumu" ? "tüm zamanlar" : `son ${aralik} hafta`;
+  const veriYok = haftalar.every(h => !h.planlanan);
+  const bosMesaj = "Bu aralıkta plan satırı yok. Haftalık Program'da bir güne görev ekle; günler geçtikçe grafik dolar.";
+
+  const kart = (ad, deger, alt) => (
+    <div className="card p-4" data-ozet={ad}>
+      <div className="text-[10px] font-black uppercase tracking-widest t-faint">{ad}</div>
+      <div className="text-2xl font-black t-main mt-1">{deger}</div>
+      <div className="text-[11px] font-semibold t-muted mt-1">{alt}</div>
+    </div>
+  );
+
+  return (
+    <div className="h-full overflow-y-auto scroll-thin p-4 md:p-8">
+      <div className="max-w-4xl mx-auto">
+        <header className="flex flex-col sm:flex-row sm:items-end justify-between gap-3 mb-5">
+          <h1 className="text-[28px] md:text-[34px] font-black tracking-tight title-gradient leading-none">Gelişim</h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="seg">
+              {[[4, "4 hafta"], [12, "12 hafta"], ["tumu", "Tümü"]].map(([v, l]) => (
+                <button key={v} className={aralik === v ? "on" : ""} aria-pressed={aralik === v} onClick={() => setAralik(v)}>{l}</button>
+              ))}
+            </div>
+            <select aria-label="Kategori filtresi" value={secili} onChange={e => setKategori(e.target.value)} className="select" style={{ width: 170 }}>
+              <option value="Hepsi">Tüm kategoriler</option>
+              {cats.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
+            </select>
+          </div>
+        </header>
+
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-2">
+          {kart("Bu hafta", yuzdeYaz(o.buHafta.oran),
+            o.buHafta.toplam === 0 ? "Bugüne kadar plan satırı yok" :
+            `${o.buHafta.biten}/${o.buHafta.toplam} satır · ` + (o.fark == null ? "geçen hafta veri yok" :
+              o.fark === 0 ? "geçen haftayla aynı" : `${o.fark > 0 ? "▲" : "▼"} ${Math.abs(o.fark)} puan ${o.fark > 0 ? "yukarıda" : "aşağıda"}`))}
+          {kart("Tamamlanan süre", fmtDur(o.tamamlananDakika), aralikAdi)}
+          {kart("Biten görev", o.bitenGorev, aralikAdi)}
+          {kart("Geciken görev", o.geciken, "teslim tarihi geçmiş, açık")}
+        </div>
+        <p className="text-[11px] font-semibold t-faint mb-4">
+          Oran bugüne kadarki satırlardan hesaplanır; geçen haftayla aynı güne kadar karşılaştırılır.
+          {o.tarihiBilinmeyen > 0 && ` ${o.tarihiBilinmeyen} bitmiş görevin bitiş tarihi bilinmediği için zaman hesaplarına katılmadı.`}
+        </p>
+
+        <Grafik baslik="Haftalık gelişim" aciklama={`Hafta başına plan satırları ve tamamlama yüzdesi · ${aralikAdi}`} bos={veriYok && bosMesaj}>
+          <HaftalikGrafik haftalar={haftalar} />
+        </Grafik>
+        <Grafik baslik="Kategori dağılımı" aciklama={`Kategori başına tamamlanan / planlanan süre · ${aralikAdi}`} bos={!kategoriler.length && bosMesaj}>
+          <KategoriGrafik liste={kategoriler} />
+        </Grafik>
+        <Grafik baslik="Günlük etkinlik" aciklama="Her karedeki sayı, o gün biten plan satırı" bos={!gunler.some(g => g.sayi) && "Henüz biten satır yok. Haftalık Program'da bir satırı “Bitti” işaretle; kare burada dolar."}>
+          <IsiHaritasi gunler={gunler} />
+        </Grafik>
+        <Grafik baslik="Alışkanlıklar" aciklama={`İlk kayıttan itibaren başarı oranı ve güncel seri · ${aralikAdi}`} bos={!aliskanlik.length && "Henüz alışkanlık yok. Alışkanlıklar sekmesinden bir tane ekle."}>
+          <div className="flex flex-col gap-3">
+            {aliskanlik.map(a => (
+              <div key={a.id} data-aliskanlik={a.id}>
+                <div className="flex items-baseline justify-between gap-2 mb-1">
+                  <span className="text-[12px] font-extrabold t-main truncate">{a.title}</span>
+                  <span className="text-[11px] font-bold t-muted tabular-nums text-right">
+                    {a.oran == null ? "Takvimde günleri işaretle" : `%${a.oran} (${a.basari}/${a.gun} gün) · seri ${a.seri}`}
+                  </span>
+                </div>
+                <div className="bar"><i style={{ width: (a.oran || 0) + "%" }} /></div>
+              </div>
+            ))}
+          </div>
+        </Grafik>
+      </div>
+    </div>
+  );
+}
+
+/* =======================================================================
+   10c · KATEGORİ YÖNETİMİ, ÖNERİ ve GEMİNİ AYARLARI
+   ======================================================================= */
+// Gemini ayarı ayrı kayıtta durur; yedeklere girmez (bozuksa da kopyalanmaz)
+const aiOku = () => {
+  try { const v = JSON.parse(localStorage.getItem("flow_ai")) || {}; return { anahtar: v.anahtar || "", model: v.model || "" }; }
+  catch (e) { return { anahtar: "", model: "" }; }
+};
+
+const OneriEtiketi = ({ oneri, secili, onUygula }) => !oneri || oneri.kategori === secili ? null : (
+  <button type="button" className="chip mt-1.5 cursor-pointer" data-oneri
+          style={{ background: "var(--accent-soft)", color: "var(--accent-text)", border: "1px dashed var(--accent)" }}
+          title={`Güven: ${oneri.guven}. Uygulamak için tıkla.`} onClick={() => onUygula(oneri.kategori)}>
+    Önerilen: {oneri.kategori}
+  </button>
+);
+
+function KategoriSatiri({ cat, cats, sayi, acikIslem, setAcikIslem, islemler }) {
+  const [ad, setAd] = useState(cat.name);
+  const [aciklama, setAciklama] = useState(cat.desc || "");
+  const [hedef, setHedef] = useState("");
+  useEffect(() => { setAd(cat.name); setAciklama(cat.desc || ""); }, [cat.name, cat.desc]);
+  const digerleri = cats.filter(c => c.name !== cat.name);
+  const hedefAd = digerleri.some(c => c.name === hedef) ? hedef : (digerleri[0] || {}).name;
+  const adKaydet = () => { if (ad.trim() === cat.name || !islemler.adlandir(cat.name, ad)) setAd(cat.name); };
+  const enter = e => { if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); } };
+  return (
+    <div className="surface-2 border bd rounded-2xl p-3" data-kategori={cat.name}>
+      <div className="flex items-center gap-2">
+        <span className="chip shrink-0" style={{ background: cat.color, color: cat.text }}>{sayi} görev</span>
+        <input aria-label="Kategori adı" value={ad} onChange={e => setAd(e.target.value)} onBlur={adKaydet} onKeyDown={enter} className="input py-1.5" />
+      </div>
+      <input aria-label="Kategori açıklaması" value={aciklama} onChange={e => setAciklama(e.target.value)} onKeyDown={enter}
+             onBlur={() => islemler.acikla(cat.name, aciklama)} placeholder="Kısa açıklama (ör. ders, sınav, ödev)" className="input py-1.5 mt-2 text-xs" />
+      <div className="flex flex-wrap items-center justify-between gap-2 mt-2">
+        <div className="flex flex-wrap gap-1.5">
+          {PALETTE.map((p, i) => (
+            <button key={p.color} type="button" aria-label={`Renk ${i + 1}`} aria-pressed={cat.color === p.color}
+                    className="w-6 h-6 rounded-lg text-[11px] font-black" style={{ background: p.color, color: p.text, border: `1.5px solid ${cat.color === p.color ? p.text : "transparent"}` }}
+                    onClick={() => islemler.boya(cat.name, p)}>{cat.color === p.color ? "✓" : ""}</button>
+          ))}
+        </div>
+        <div className="flex gap-1.5">
+          <button type="button" className="btn btn-sm" disabled={!digerleri.length} onClick={() => setAcikIslem({ ad: cat.name, tur: "birlestir" })}>Birleştir…</button>
+          <button type="button" className="btn btn-sm btn-danger" disabled={!digerleri.length} onClick={() => setAcikIslem({ ad: cat.name, tur: "sil" })}>Sil…</button>
+        </div>
+      </div>
+      {acikIslem && acikIslem.ad === cat.name && digerleri.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 mt-3 pt-3 border-t bd">
+          <span className="text-[12px] font-bold t-sec">{acikIslem.tur === "sil" ? `Silinirken ${sayi} görev nereye taşınsın?` : "Hangi kategoriyle birleşsin?"}</span>
+          <select aria-label="Hedef kategori" value={hedefAd} onChange={e => setHedef(e.target.value)} className="select py-1.5" style={{ width: 150 }}>
+            {digerleri.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
+          </select>
+          <button type="button" className={"btn btn-sm " + (acikIslem.tur === "sil" ? "btn-danger" : "btn-primary")}
+                  onClick={() => { islemler.tasi(cat.name, hedefAd, acikIslem.tur); setAcikIslem(null); }}>
+            {acikIslem.tur === "sil" ? "Taşı ve sil" : "Birleştir"}
+          </button>
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => setAcikIslem(null)}>Vazgeç</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function KategoriModal({ cats, tasks, baslangic, islemler, onAdd, onClose }) {
+  const [acikIslem, setAcikIslem] = useState(baslangic ? { ad: baslangic, tur: "sil" } : null);
+  return (
+    <Modal onClose={onClose} width="560px">
+      <div className="px-6 py-4 border-b bd flex items-center justify-between shrink-0">
+        <h2 className="text-lg font-black title-gradient">Kategorileri yönet</h2>
+        <button className="icon-btn" aria-label="Kapat" onClick={onClose}><Ic d={I.x} /></button>
+      </div>
+      <div className="flex-1 overflow-y-auto scroll-thin px-6 py-5 flex flex-col gap-3">
+        {cats.map(c => (
+          <KategoriSatiri key={c.name} cat={c} cats={cats} sayi={tasks.filter(t => t.category === c.name).length}
+                          acikIslem={acikIslem} setAcikIslem={setAcikIslem} islemler={islemler} />
+        ))}
+        <div><CatAdder onAdd={onAdd} /></div>
+      </div>
+    </Modal>
+  );
+}
+
+function AkilliDuzenle({ tasks, tumGorevler, cats, ai, onUygula, onClose }) {
+  const [liste] = useState(tasks);                                     // pencere açıldığı andaki görevler
+  const yerel = () => {
+    const model = FlowClassify.egit(tumGorevler, cats);
+    return Object.fromEntries(liste.map(t => [t.id, FlowClassify.oner(model, t, t.id)]));
+  };
+  const satirYap = (oneriler) => Object.fromEntries(liste.map(t => {
+    const o = oneriler[t.id];
+    return [t.id, { hedef: o ? o.kategori : t.category, guven: o ? o.guven : null, sec: !!o && o.kategori !== t.category && o.guven !== "düşük" }];
+  }));
+  const [satirlar, setSatirlar] = useState(() => ai.anahtar ? {} : satirYap(yerel()));
+  const [yeniler, setYeniler] = useState([]);
+  const [bekliyor, setBekliyor] = useState(!!ai.anahtar);
+  const [hata, setHata] = useState("");
+
+  useEffect(() => {
+    if (!ai.anahtar) return;
+    let iptal = false;
+    FlowAI.siniflandir({ anahtar: ai.anahtar, model: ai.model, gorevler: liste, cats })
+      .then(r => {
+        if (iptal) return;
+        const oneriler = { ...r.oneriler };
+        r.yeniKategoriler.forEach(y => y.gorevler.forEach(id => { oneriler[id] = { kategori: y.ad, guven: "orta" }; }));
+        setYeniler(r.yeniKategoriler);
+        setSatirlar(satirYap(oneriler));
+      })
+      .catch(e => {
+        if (iptal) return;
+        setHata((e && e.tur ? e.message : "Gemini önerisi alınamadı.") + " Cihaz içi öneriler gösteriliyor.");
+        setSatirlar(satirYap(yerel()));
+      })
+      .finally(() => { if (!iptal) setBekliyor(false); });
+    return () => { iptal = true; };
+  }, []);
+
+  const degisiklikler = liste.filter(t => satirlar[t.id] && satirlar[t.id].sec && satirlar[t.id].hedef !== t.category)
+    .map(t => ({ id: t.id, kategori: satirlar[t.id].hedef }));
+  const degistir = (id, alan) => setSatirlar(s => ({ ...s, [id]: { ...s[id], ...alan } }));
+  const sirali = [...liste].sort((a, b) => {
+    const f = t => (satirlar[t.id] && satirlar[t.id].guven && satirlar[t.id].hedef !== t.category) ? 0 : 1;
+    return f(a) - f(b);
+  });
+  const sira = useRef(null);
+  if (!sira.current && !bekliyor) sira.current = sirali.map(t => t.id);   // seçim yaparken satırlar yer değiştirmesin
+  const gosterilen = (sira.current || []).map(id => liste.find(t => t.id === id));
+
+  return (
+    <Modal onClose={onClose} width="720px">
+      <div className="px-6 py-4 border-b bd flex items-center justify-between shrink-0">
+        <div>
+          <h2 className="text-lg font-black title-gradient leading-tight">Akıllı düzenle</h2>
+          <p className="text-[12px] font-bold t-muted mt-0.5">{liste.length} görev · {ai.anahtar && !hata ? "Gemini" : "cihaz içi öneri"} · onaylamadan hiçbir şey değişmez</p>
+        </div>
+        <button className="icon-btn" aria-label="Kapat" onClick={onClose}><Ic d={I.x} /></button>
+      </div>
+      <div className="flex-1 overflow-y-auto scroll-thin px-6 py-4 flex flex-col gap-2">
+        {hata && <p role="alert" className="text-[12.5px] font-bold rounded-xl p-3" style={{ background: "var(--danger-soft)", color: "var(--danger)" }}>{hata}</p>}
+        {bekliyor && <p className="text-[13px] font-bold t-muted text-center py-8">Gemini inceliyor…</p>}
+        {!bekliyor && !liste.length && <Empty icon="🗂️" title="Filtrede görev yok" sub="Filtreyi temizleyip yeniden dene." />}
+        {yeniler.length > 0 && <p className="text-[12px] font-semibold t-muted">Önerilen yeni kategoriler: <b>{yeniler.map(y => y.ad).join(", ")}</b> (yalnızca seçtiğin satırlar için oluşturulur)</p>}
+        {gosterilen.map(t => {
+          const s = satirlar[t.id];
+          return (
+            <div key={t.id} className="surface-2 border bd rounded-xl p-2.5 flex flex-wrap items-center gap-2" data-gorev={t.id}>
+              <input type="checkbox" className="check sm" aria-label={`${t.title}: uygula`} checked={s.sec && s.hedef !== t.category}
+                     disabled={s.hedef === t.category} onChange={e => degistir(t.id, { sec: e.target.checked })} />
+              <span className="text-[13px] font-bold t-main flex-1 min-w-[140px] break-words">{t.title}</span>
+              <span className="chip" style={{ background: "var(--surface-3)", color: "var(--muted)" }}>{t.category}</span>
+              <span className="t-faint text-xs font-bold">→</span>
+              <select aria-label={`${t.title}: yeni kategori`} value={s.hedef} className="select py-1.5 text-xs" style={{ width: 150 }}
+                      onChange={e => degistir(t.id, { hedef: e.target.value, sec: e.target.value !== t.category })}>
+                {cats.map(c => <option key={c.name} value={c.name}>{c.name}</option>)}
+                {yeniler.map(y => <option key={y.ad} value={y.ad}>{y.ad} (yeni)</option>)}
+              </select>
+              <span className="text-[11px] font-bold t-muted" style={{ width: 82 }}>{s.guven ? "güven: " + s.guven : "öneri yok"}</span>
+            </div>
+          );
+        })}
+      </div>
+      <div className="px-6 py-4 border-t bd flex justify-end gap-2 shrink-0">
+        <button className="btn" onClick={onClose}>Vazgeç</button>
+        <button className="btn btn-primary px-5" disabled={bekliyor || !degisiklikler.length} style={bekliyor || !degisiklikler.length ? { opacity: .5 } : null}
+                onClick={() => onUygula(degisiklikler, yeniler)}>Uygula ({degisiklikler.length})</button>
+      </div>
+    </Modal>
+  );
+}
+
+function AiAyarlari({ ai, setAi }) {
+  const [anahtar, setAnahtar] = useState("");
+  const listede = m => FlowAI.MODELLER.some(x => x.id === m);
+  const [secim, setSecim] = useState(!ai.model ? FlowAI.VARSAYILAN_MODEL : listede(ai.model) ? ai.model : "diger");
+  const [ozel, setOzel] = useState(ai.model && !listede(ai.model) ? ai.model : "");     // elle yazılan ad
+  const model = secim === "diger" ? ozel.trim() : secim;
+  const [durum, setDurum] = useState(null);                            // { tamam, metin }
+  const [deniyor, setDeniyor] = useState(false);
+  const kaydet = () => {
+    const yeni = { anahtar: anahtar.trim() || ai.anahtar, model };
+    try { localStorage.setItem("flow_ai", JSON.stringify(yeni)); } catch (e) { setDurum({ tamam: false, metin: "Ayar kaydedilemedi (depolama dolu ya da kapalı)." }); return; }
+    setAi(yeni); setAnahtar(""); setDurum({ tamam: true, metin: "Kaydedildi." });
+  };
+  const sil = () => {
+    localStorage.removeItem("flow_ai");
+    setAi({ anahtar: "", model: "" }); setAnahtar(""); setSecim(FlowAI.VARSAYILAN_MODEL); setOzel(""); setDurum({ tamam: true, metin: "Anahtar silindi." });
+  };
+  const sina = async () => {
+    setDeniyor(true); setDurum(null);
+    try {
+      await FlowAI.sina({ anahtar: anahtar.trim() || ai.anahtar, model });
+      setDurum({ tamam: true, metin: "Bağlantı çalışıyor." });
+    } catch (e) {
+      setDurum({ tamam: false, metin: e && e.tur ? e.message : "Bağlantı denenemedi." });
+    }
+    setDeniyor(false);
+  };
+  const varAnahtar = !!(anahtar.trim() || ai.anahtar);
+  return (
+    <div className="card p-6 mt-4">
+      <h3 className="font-extrabold t-main mb-1">Gemini ile gelişmiş öneri (isteğe bağlı)</h3>
+      <p className="text-xs font-medium t-muted mb-2 leading-relaxed">
+        Anahtar girmezsen uygulama eksiksiz çalışır; öneriler cihazında hesaplanır. Anahtar girersen “Akıllı düzenle” Gemini'ye
+        <b> yalnızca görev başlıklarını, alt adım başlıklarını, kategori adlarını ve kategori açıklamalarını</b> gönderir.
+        Açıklama metinleri, günlük notlar ve adın gönderilmez.
+      </p>
+      <p className="text-xs font-bold mb-4" style={{ color: "var(--warn)" }}>
+        Ücretsiz katmanda Google, gönderilen içeriği ürünlerini geliştirmek için kullanabilir.
+      </p>
+      <form onSubmit={e => { e.preventDefault(); kaydet(); }} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <label className="text-[11px] font-black t-muted">API anahtarı {ai.anahtar && "(kayıtlı)"}
+          <input type="password" autoComplete="new-password" value={anahtar} onChange={e => setAnahtar(e.target.value)} className="input mt-1"
+                 placeholder={ai.anahtar ? "Değiştirmek için yeni anahtar yaz" : "Google AI Studio anahtarın"} />
+        </label>
+        <div>
+          <label className="block text-[11px] font-black t-muted">Model
+            <select aria-label="Model" value={secim} onChange={e => setSecim(e.target.value)} className="select mt-1">
+              {FlowAI.MODELLER.map(m => <option key={m.id} value={m.id}>{m.ad} ({m.aciklama})</option>)}
+              <option value="diger">Diğer (adını yaz)</option>
+            </select>
+          </label>
+          {secim === "diger" && (
+            <input aria-label="Model adı" required value={ozel} onChange={e => setOzel(e.target.value)} className="input mt-2" placeholder="Örn: gemini-3.1-pro-preview" />
+          )}
+        </div>
+        <p className="text-[11.5px] font-medium t-muted leading-relaxed sm:col-span-2">
+          Google AI Pro aboneliği API kullanımını doğrudan kapsamaz. Pro sınıfı modeller faturalandırması açık bir API anahtarı ister.
+        </p>
+        <div className="flex flex-wrap gap-2 sm:col-span-2">
+          <button type="submit" className="btn btn-primary">Kaydet</button>
+          <button type="button" className="btn" disabled={!varAnahtar || !model || deniyor} onClick={sina}>{deniyor ? "Deneniyor…" : "Bağlantıyı test et"}</button>
+          <button type="button" className="btn btn-danger" disabled={!ai.anahtar} onClick={sil}>Anahtarı sil</button>
+        </div>
+      </form>
+      {durum && <p role="status" className="text-[12.5px] font-bold mt-3" style={{ color: durum.tamam ? "var(--ok)" : "var(--danger)" }}>{durum.tamam ? "✓ " : "✕ "}{durum.metin}</p>}
+    </div>
+  );
+}
+
+/* =======================================================================
+   11 · HATA SINIRI ve DEPOLAMA UYARISI
+   ======================================================================= */
+class HataSiniri extends React.Component {
+  constructor(props) { super(props); this.state = { hata: null }; }
+  static getDerivedStateFromError(hata) { return { hata }; }
+  render() {
+    if (!this.state.hata) return this.props.children;
+    return (
+      <div className="min-h-screen flex items-center justify-center p-5">
+        <div role="alert" className="card p-6 w-full max-w-xl">
+          <h2 className="text-lg font-black t-main mb-2">Ekran çizilirken bir hata oluştu</h2>
+          <p className="text-[13px] font-medium t-muted mb-3">Verilerin silinmedi. Önce yedeğini indir, sonra sayfayı yenile.</p>
+          <pre className="surface-2 border bd rounded-xl p-3 text-[12px] whitespace-pre-wrap break-words mb-4" style={{ color: "var(--danger)" }}>
+            {String((this.state.hata && this.state.hata.message) || this.state.hata)}
+          </pre>
+          <div className="flex flex-wrap gap-2">
+            <button className="btn btn-primary" onClick={hamYedekIndir}>Ham verinin yedeğini indir</button>
+            <button className="btn" onClick={() => location.reload()}>Sayfayı yenile</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+}
+
+function DepoUyarisi() {
+  const [, yenile] = useState(0);
+  const [kapali, setKapali] = useState(0);             // kapatılan uyarı sayısı
+  useEffect(() => {
+    uyariDinleyici = () => yenile(n => n + 1);
+    yenile(n => n + 1);
+    return () => { uyariDinleyici = null; };
+  }, []);
+  const liste = DEPO_UYARILARI.slice(kapali);
+  if (!liste.length) return null;
+  return (
+    <div role="alert" className="card fixed top-3 left-3 right-3 md:left-auto md:max-w-md z-[80] p-4" style={{ borderColor: "var(--danger)" }}>
+      <h3 className="text-[13px] font-extrabold mb-1" style={{ color: "var(--danger)" }}>Depolama uyarısı</h3>
+      {liste.map(u => <p key={u} className="text-[12px] font-semibold t-sec mb-1.5">{u}</p>)}
+      <div className="flex gap-2 mt-2">
+        <button className="btn btn-sm btn-primary" onClick={hamYedekIndir}>Ham verinin yedeğini indir</button>
+        <button className="btn btn-sm" onClick={() => setKapali(DEPO_UYARILARI.length)}>Kapat</button>
+      </div>
+    </div>
+  );
+}
+
 window.__flowBoot = true;
-ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+ReactDOM.createRoot(document.getElementById("root")).render(<HataSiniri><App /><DepoUyarisi /></HataSiniri>);
 </script>
 </body>
 </html>
