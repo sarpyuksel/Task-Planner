@@ -7,7 +7,7 @@ service cloud.firestore {
     function sahibi(uid) {
       return request.auth != null
         && request.auth.uid == uid
-        && uid == 'BURAYA_KENDI_UID_YAZ';
+        && uid == 'oAvrT6c4WDdyxO1FQdMexJDfYBR2';
     }
 
     match /users/{uid}/kayitlar/{kayit} {

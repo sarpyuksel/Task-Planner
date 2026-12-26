@@ -67,7 +67,7 @@ Uygulamayı hemen test etmek için: **[Live Demo: Task Planner](https://sarpyuks
 4. **Firestore Database → Create database**, Standard sürüm, sana yakın bir bölge, **production mode**.
 5. **Project settings → Your apps → Web (`</>`)** ile uygulama ekle (Hosting gerekmez) ve çıkan `firebaseConfig` değerlerini `js/firebase-config.js` dosyasına yaz. Bu değerler gizli değildir. Servis hesabı anahtarını hiçbir zaman repoya koyma.
 6. Siteyi yayınla, **Ayarlar → Senkronu aç → Google ile giriş yap**. İlk giriş "erişim izni yok" der ve hesabının kimliğini (UID) gösterir.
-7. `firestore.rules` içindeki `BURAYA_KENDI_UID_YAZ` yerine bu UID'yi yaz; dosyanın tamamını konsolda **Firestore Database → Rules** bölümüne yapıştırıp **Publish** de. Sonra yeniden giriş yap.
+7. `firestore.rules` içindeki `uid == '…'` satırına bu UID'yi yaz (repodaki değer site sahibinindir); dosyanın tamamını konsolda **Firestore Database → Rules** bölümüne yapıştırıp **Publish** de. Sonra yeniden giriş yap.
 
 Kurallar yalnızca bu UID'ye izin verir; repoyu gören biri kotanı kullanamaz.
 
