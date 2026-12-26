@@ -2,3 +2,7 @@ node_modules/
 tests/ekran/
 test-results/
 *prompt*.md
+
+# Firebase emülatör çıktıları
+*-debug.log
+.firebase/

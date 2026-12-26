@@ -299,6 +299,17 @@ html.dark input[type="time"], html.dark input[type="date"] { color-scheme: dark;
 }
 .add-slot:hover { color: var(--accent-text); border-color: var(--accent); background: var(--accent-soft); }
 
+/* Dokunmatikte sürükleme yok: sıralama düğmeleri parmakla rahat basılır */
+@media (hover: none), (max-width: 767px) {
+    .w-tools { gap: .25rem; }
+    .w-tools .icon-btn { width: 40px !important; height: 40px !important; }
+    .w-tools .icon-btn svg { width: 18px; height: 18px; }
+    .w-tools .icon-btn:disabled { opacity: .3; }
+    .day-tools .icon-btn { width: 40px; height: 40px; }
+}
+/* Telefonda adres çubuğu alt düğmeleri örtmesin */
+@supports (height: 100dvh) { .h-screen { height: 100dvh !important; } }
+
 /* ---------------------------------- Takvim ------------------------------ */
 .cal-cell {
     min-height: 74px; display: flex; flex-direction: column; align-items: center; justify-content: center;
