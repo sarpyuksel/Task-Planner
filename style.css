@@ -331,100 +331,57 @@ g.isaret:focus-visible > rect { stroke: var(--text); stroke-width: 1.5; }
 .g-tablo th, .g-tablo td { text-align: left; padding: .3rem .4rem; border-bottom: 1px solid var(--border); }
 
 /* =========================================================================
-   PDF / YAZDIRMA — A4 YATAY, SAYFAYI TAM DOLDURAN HAFTALIK TABLO
-   Ekranda #print-sheet gizlidir; yazdırırken yalnızca o görünür.
+   PDF / YAZDIRMA — A4 YATAY (281 × 194 mm yazı alanı)
+   İçeriği js/print.js kurar ve ölçer. Sayfa ekranda gizli ama ölçülebilir
+   durur (display:none ölçülemez). Izgaradaki ölçüler em'dir: tek font-size
+   bütün tabloyu ölçekler. geometricPrecision ekran ve baskı genişliklerini eşitler.
    ========================================================================= */
-#print-sheet { display: none; }
+#print-sheet {
+    position: fixed; left: -10000px; top: 0; width: 281mm; visibility: hidden; pointer-events: none;
+    color: #0f172a; font-family: 'Inter', sans-serif; font-weight: 400; text-align: left;
+    text-rendering: geometricPrecision; -webkit-text-size-adjust: none; text-size-adjust: none;
+}
+#print-sheet.ps-yedek { font-family: Arial, sans-serif; }
+.ps-page { width: 281mm; height: 193mm; display: flex; flex-direction: column; overflow: hidden; background: #fff; }
+.ps-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; padding-bottom: 5px; margin-bottom: 7px; border-bottom: 2px solid #0f172a; }
+.ps-head > div { min-width: 0; overflow-wrap: anywhere; }
+.ps-title { font-size: 19px; font-weight: 800; letter-spacing: -.02em; line-height: 1.15; }
+.ps-range, .ps-head .ozet { font-size: 11.5px; font-weight: 600; color: #475569; line-height: 1.4; }
+.ps-head .sag { text-align: right; }
+.ps-head .ad { font-size: 12.5px; font-weight: 800; line-height: 1.35; }
+
+.ps-grid { flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(0, 1fr); gap: 5px; }
+.ps-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; }
+.ps-col.today { border: 1.5px solid #4f46e5; }
+.ps-colhead { flex: none; padding: .3em .45em; white-space: nowrap; background: #f1f5f9; border-bottom: 1px solid #cbd5e1; line-height: 1.25; }
+.ps-col.wknd .ps-colhead { background: #eef2ff; }
+.ps-colhead .ad { font-weight: 800; }
+.ps-colhead .tarih { font-size: .85em; font-weight: 700; color: #475569; }
+.ps-body { flex: 1; min-height: 0; padding: .4em .4em 0; column-gap: .4em; column-fill: auto; overflow: hidden; }
+
+.ps-card { break-inside: avoid; margin-bottom: .4em; border: 1px solid #e2e8f0; border-left: .3em solid #64748b; border-radius: 4px; padding: .3em .4em; }
+.ps-card.done { background: #f8fafc; }
+.ps-time { font-size: .85em; font-weight: 800; color: #3730a3; font-variant-numeric: tabular-nums; line-height: 1.35; }
+.ps-parent { font-size: .8em; font-weight: 600; color: #64748b; line-height: 1.25; }
+.ps-ttl { display: flex; gap: .3em; font-weight: 700; line-height: 1.28; }
+.ps-ttl .txt { min-width: 0; flex: 1; }
+.ps-card.done .txt { color: #64748b; text-decoration: line-through; }
+.ps-note { margin-top: .2em; font-size: .85em; line-height: 1.3; color: #166534; background: #f0fdf4; border-radius: 3px; padding: .15em .3em; }
+.ps-card .kir { overflow-wrap: anywhere; }
+.ps-empty { color: #cbd5e1; text-align: center; font-weight: 700; }
+.ps-foot { display: flex; justify-content: space-between; margin-top: 5px; font-size: 10px; font-weight: 600; color: #64748b; line-height: 1.4; }
+
+/* Son çare: hiçbir düzen sığmıyorsa kırpma yerine doğal akış */
+.ps-akis .ps-page { height: auto; overflow: visible; }
+.ps-akis .ps-grid { display: block; }
+.ps-akis .ps-col, .ps-akis .ps-body { overflow: visible; }
+.ps-akis .ps-col { margin-bottom: 5px; }
 
 @media print {
     @page { size: A4 landscape; margin: 8mm; }
 
-    html, body { background: #fff !important; }
+    html, body { height: auto !important; background: #fff !important; }
     #root { display: none !important; }
-
-    #print-sheet {
-        display: block !important;
-        position: static;
-        width: 100%;
-        color: #0f172a;
-        font-family: 'Inter', sans-serif;
-        -webkit-print-color-adjust: exact; print-color-adjust: exact;
-    }
-
-    .ps-head {
-        display: flex; align-items: flex-end; justify-content: space-between;
-        padding-bottom: 6px; margin-bottom: 8px;
-        border-bottom: 2px solid #0f172a;
-    }
-    .ps-title  { font-size: 19px; font-weight: 800; letter-spacing: -.02em; line-height: 1.1; }
-    .ps-range  { font-size: 11px; font-weight: 700; color: #475569; margin-top: 2px; }
-    .ps-right  { text-align: right; font-size: 10px; color: #475569; line-height: 1.5; }
-    .ps-right b { display: block; font-size: 12px; color: #0f172a; }
-
-    .ps-stats { display: flex; gap: 6px; margin-bottom: 8px; }
-    .ps-stat {
-        flex: 1; border: 1px solid #cbd5e1; border-radius: 5px;
-        padding: 4px 8px; background: #f8fafc;
-    }
-    .ps-stat span { display: block; font-size: 7.5px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: #64748b; }
-    .ps-stat b    { font-size: 13px; font-weight: 800; color: #0f172a; }
-
-    /* Izgaranın font-size'ı JS tarafından içeriğe göre ayarlanır.
-       Aşağıdaki her ölçü em cinsinden, yani tek bir sayı tüm tabloyu ölçekler. */
-    .ps-grid {
-        display: grid; grid-template-columns: repeat(7, 1fr);
-        gap: 5px; align-items: stretch;
-        font-size: 9px; /* JS devre dışıysa güvenli varsayılan */
-    }
-
-    .ps-col {
-        border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden;
-        background: #fff; display: flex; flex-direction: column;
-        min-height: 157mm;
-        page-break-inside: avoid; break-inside: avoid;
-    }
-    .ps-col.wknd .ps-colhead { background: #eef2ff; }
-    .ps-col.today { border-color: #4f46e5; border-width: 1.5px; }
-
-    .ps-colhead {
-        background: #f1f5f9; border-bottom: 1px solid #cbd5e1;
-        padding: .3em .45em; display: flex; align-items: baseline;
-        justify-content: space-between; gap: .3em;
-    }
-    .ps-colhead b { font-size: 1em; font-weight: 800; letter-spacing: .02em; text-transform: uppercase; line-height: 1.2; }
-    .ps-colhead span { font-size: .85em; font-weight: 700; color: #475569; white-space: nowrap; }
-
-    .ps-body { padding: .4em; display: flex; flex-direction: column; gap: .4em; }
-
-    .ps-card {
-        border: 1px solid #e2e8f0; border-left: .3em solid #64748b;
-        border-radius: 4px; padding: .3em .4em; background: #fff;
-        page-break-inside: avoid; break-inside: avoid;
-    }
-    .ps-card.done { background: #f8fafc; }
-    .ps-time {
-        display: inline-block; font-size: .85em; font-weight: 800;
-        font-variant-numeric: tabular-nums; color: #3730a3;
-        background: #eef2ff; border: 1px solid #c7d2fe;
-        padding: .05em .3em; border-radius: 3px; margin-bottom: .2em; line-height: 1.3;
-    }
-    .ps-parent { font-size: .8em; font-weight: 600; color: #94a3b8; line-height: 1.25; }
-    .ps-ttl {
-        display: flex; gap: .3em; align-items: flex-start;
-        font-size: 1em; font-weight: 700; line-height: 1.3; color: #0f172a;
-    }
-    .ps-ttl .mark { line-height: 1.2; }
-    .ps-card.done .ps-ttl { color: #64748b; text-decoration: line-through; }
-    .ps-note {
-        margin-top: .2em; font-size: .85em; line-height: 1.3; color: #166534;
-        background: #f0fdf4; border: 1px solid #bbf7d0;
-        border-radius: 3px; padding: .15em .3em;
-    }
-    .ps-empty { font-size: .85em; color: #cbd5e1; text-align: center; padding: .6em 0; font-weight: 700; }
-
-    .ps-foot {
-        margin-top: 7px; padding-top: 4px; border-top: 1px solid #e2e8f0;
-        display: flex; justify-content: space-between;
-        font-size: 7.5px; color: #94a3b8; font-weight: 600;
-    }
+    #print-sheet { position: static; visibility: visible; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    .ps-page + .ps-page { break-before: page; }
 }

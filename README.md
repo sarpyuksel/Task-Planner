@@ -20,6 +20,7 @@ Uygulamayı hemen test etmek için: **[Live Demo: Task Planner](https://sarpyuks
 - **Kategori yönetimi:** Yeniden adlandırma, renk, kısa açıklama, birleştirme ve silerken hedef seçme; hepsi “Geri al” ile döner.
 - **Kategori önerisi:** Kendi görevlerinden öğrenen, cihazda ve çevrimdışı çalışan öneri. “Akıllı düzenle” ile toplu inceleme; onaylamadan hiçbir kategori değişmez.
 - **İsteğe bağlı Gemini desteği:** Kendi API anahtarınla daha isabetli öneri (aşağıdaki gizlilik notuna bak).
+- **PDF çıktısı:** Haftalık plan A4 yatay sayfaya gerçek ölçümle sığdırılır; dolu gün geniş sütun alır, yazı okunmayacak kadar küçülecekse günler sayfalara bölünür. “Bitenleri gizle” ve “Notları gizle” seçenekleri vardır.
 - **Veri Kalıcılığı:** Sunucuya ihtiyaç duymadan tüm veriler tarayıcının `LocalStorage` alanında güvenle saklanır.
 
 ## 🛠️ Kullanılan Teknolojiler
